@@ -33,6 +33,14 @@
       customHolidays: [], // [{date:'YYYY-MM-DD' または 'MM-DD'(毎年), name}]
       cumulativeScope: 'fiscalYear', // 'none' | 'fiscalYear'(4月始まり) | 'calendarYear'
       iterations: 20,
+      // 勤務の名前と時間（終了が開始より前なら翌日にまたがる＝夜勤）
+      shiftDefs: {
+        weekdayNight: { label: '平日夜勤', start: '16:30', end: '09:30' },
+        holidayDay: { label: '休日日勤', start: '08:30', end: '17:15' },
+        holidayNight: { label: '休日夜勤', start: '16:30', end: '09:30' },
+      },
+      regularDay: { label: '日勤', start: '08:30', end: '17:15' }, // 平日の通常勤務（表示用）
+      nightStartDayWork: false, // 夜勤入りの日に日中の日勤もするか（表示用）
       // 以下は旧版の設定。defaultRules() で条件に変換するためだけに残している
       restDays: 1,
       allowSameDayDayNight: false,
@@ -49,7 +57,7 @@
       R.createRule('balance', { params: { mode: 'sum' }, weight: 4, label: '合計回数の均等化' }),
       R.createRule('spread', { weight: 1.5 }),
       R.createRule('wishes', { weight: 6 }),
-      R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true } }),
+      R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true, countPostNight: true } }),
     ];
   }
 
@@ -133,9 +141,28 @@
     return out;
   }
 
+  function toMin(hhmm) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  }
+  /** 勤務区分ごとの時間 {start, end}（分。日付の0時から。翌日にまたがるなら end > 1440） */
+  function shiftTimes(settings) {
+    const defs = Object.assign({}, defaultSettings().shiftDefs, settings.shiftDefs || {});
+    const out = {};
+    for (const t of TYPE_IDS) {
+      const d = Object.assign({}, defaultSettings().shiftDefs[t], defs[t] || {});
+      let s = toMin(d.start), e = toMin(d.end);
+      if (s === null || e === null) { s = toMin(defaultSettings().shiftDefs[t].start); e = toMin(defaultSettings().shiftDefs[t].end); }
+      if (e <= s) e += 1440;
+      out[t] = { start: s, end: e, overnight: e > 1440 };
+    }
+    return out;
+  }
+
   function createContext(input) {
     const settings = Object.assign(defaultSettings(), input.settings || {});
     settings.enabledTypes = Object.assign(defaultSettings().enabledTypes, settings.enabledTypes || {});
+    const times = shiftTimes(settings);
     const days = buildDays(input.year, input.month, settings);
     const slots = buildSlots(input.year, input.month, settings);
     const slotByKey = new Map(slots.map((s) => [s.key, s]));
@@ -187,7 +214,7 @@
     }
     return {
       input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, prior, external, activeTypes,
-      first, last, rangeStart, rangeLen, rangeDays, leave, regular, compOffAll, compOffFixed,
+      first, last, rangeStart, rangeLen, rangeDays, leave, regular, compOffAll, compOffFixed, times,
       rules, compOffRules, hardChecks: rules.filter((r) => r.level === 'hard' && r.def.check), softChecks: rules.filter((r) => r.level === 'soft' && r.def.check),
     };
   }
@@ -261,6 +288,7 @@
       dayInfo: (date) => { const i = toDayNum(date) - ctx.rangeStart; return ctx.rangeDays[i] || classifyDay(date, ctx.settings); },
       inMonth: (run) => run.end >= ctx.first && run.start <= ctx.last,
       monthFirst: ctx.first, monthLast: ctx.last,
+      isOvernight: (type) => !!(ctx.times[type] && ctx.times[type].overnight),
       /** 連続勤務の区間 [{start,end,len}]（dayNum）。p.countTypes / p.countPostNight に従う。extraSlot を足して判定もできる */
       workRuns: (id, p, extraSlot) => {
         const base = ctx.regular.get(id);
@@ -273,7 +301,7 @@
           if (!R.matchType(p.countTypes, a.type)) return;
           const i = a.dayNum - rs;
           if (i >= 0 && i < n) w[i] = 1;
-          if (p.countPostNight && a.type !== 'holidayDay' && i + 1 >= 0 && i + 1 < n) w[i + 1] = 1;
+          if (p.countPostNight && ctx.times[a.type].overnight && i + 1 >= 0 && i + 1 < n) w[i + 1] = 1;
         };
         const l = st.byStaff.get(id) || [];
         for (const a of l) if (!(has && ignore.has(a.key))) mark(a);
@@ -286,7 +314,7 @@
         }
         return runs;
       },
-      /** その職員がその日（dayNum）に出勤しない日か（休日・休・代休で、当直・日直もない） */
+      /** その職員がその日（dayNum）に出勤しない日か（休日・休・代休で、夜勤・休日日勤もない） */
       isOffDay: (id, dn) => {
         const i = dn - ctx.rangeStart;
         const base = ctx.regular.get(id);
@@ -297,7 +325,7 @@
       compOffOn: (date) => { const dn = toDayNum(date); return ctx.staff.filter((p) => (st.compOff.get(p.id) || new Set()).has(dn)).map((p) => p.id); },
       leaveOn: (date) => ctx.staff.filter((p) => ctx.leave.get(p.id).has(date)).map((p) => p.id),
       compOffsOf: (id) => [...(st.compOff.get(id) || [])].sort((a, b) => a - b),
-      /** 休日（土日祝・施設休日）の当直・日直の日（dayNum）。前月・翌月の確定分を含む */
+      /** 休日（土日祝・施設休日）の夜勤・休日日勤の日（dayNum）。前月・翌月の確定分を含む */
       holidayWork: (id) => (st.byStaff.get(id) || []).filter((a) => a.day && a.day.isHoliday).map((a) => a.dayNum),
     };
   }
@@ -313,6 +341,19 @@
     if (ctx.unavailable.get(staffId).has(slot.date)) add('不可日');
     if (ctx.leave.get(staffId).has(slot.date)) add('休み（年休など）');
     if ((st.compOff.get(staffId) || new Set()).has(slot.dayNum)) add('代休日');
+    // 勤務時間の重なり（夜勤明けの朝と休日日勤、休日日勤と同じ日の夜勤 など。1人では物理的に入れない）
+    const t = ctx.times[slot.type];
+    const s0 = slot.dayNum * 1440 + t.start, e0 = slot.dayNum * 1440 + t.end;
+    for (const a of st.byStaff.get(staffId) || []) {
+      if (ignore.has(a.key)) continue;
+      const ta = ctx.times[a.type];
+      if (!ta) continue;
+      const s1 = a.dayNum * 1440 + ta.start, e1 = a.dayNum * 1440 + ta.end;
+      if (s0 < e1 && s1 < e0) {
+        add(Number(a.date.slice(5, 7)) + '/' + Number(a.date.slice(8)) + 'の' + R.TYPE_LABEL[a.type] + (a.dayNum < slot.dayNum ? '（明け）' : '') + 'と勤務時間が重なる');
+        break;
+      }
+    }
     if (p.maxPerMonth !== null && p.maxPerMonth !== undefined && p.maxPerMonth !== '') {
       let total = 0;
       for (const a of st.byStaff.get(staffId)) if (!a.external && !ignore.has(a.key)) total++;
@@ -461,12 +502,12 @@
     return out;
   }
 
-  /** 代休を入れられる日か（基本条件）: 今月内・通常の出勤日・その日に当直日直がない・まだ代休でない */
+  /** 代休を入れられる日か（基本条件）: 今月内・通常の出勤日・その日に勤務がない・夜勤明けでない・まだ代休でない */
   function compOffBasicOk(ctx, st, staffId, dn) {
     if (dn < ctx.first || dn > ctx.last) return false;
     if (!ctx.regular.get(staffId)[dn - ctx.rangeStart]) return false;
     if (st.compOff.get(staffId).has(dn)) return false;
-    return !(st.byStaff.get(staffId) || []).some((a) => a.dayNum === dn);
+    return !(st.byStaff.get(staffId) || []).some((a) => a.dayNum === dn || (a.dayNum === dn - 1 && ctx.times[a.type].overnight));
   }
 
   /**
@@ -534,7 +575,7 @@
     return out;
   }
 
-  /** 当直・日直はそのままで、自動の代休だけを入れ直す（手動で直したあとなどに使う） */
+  /** 夜勤・休日日勤はそのままで、自動の代休だけを入れ直す（手動で直したあとなどに使う） */
   function recomputeCompOffs(input) {
     const ctx = createContext(input);
     const st = emptyState(ctx, false);
@@ -653,7 +694,8 @@
         const date = fromDayNum(dn);
         const label = Number(date.slice(5, 7)) + '/' + Number(date.slice(8)) + 'の代休: ';
         const pushOff = (level, x) => issues.push({ key: null, staffId: p.id, level, message: label + x.message, ruleId: x.ruleId || null, ruleName: x.ruleName || '代休', compOffDate: date });
-        if ((st.byStaff.get(p.id) || []).some((a) => a.dayNum === dn)) pushOff('error', { message: '同じ日に当直・日直あり' });
+        if ((st.byStaff.get(p.id) || []).some((a) => a.dayNum === dn)) pushOff('error', { message: '同じ日に勤務（夜勤・休日日勤）あり' });
+        else if ((st.byStaff.get(p.id) || []).some((a) => a.dayNum === dn - 1 && ctx.times[a.type].overnight)) pushOff('soft', { message: '夜勤明けの日です（明けの日は休日になりません）' });
         else if (!ctx.regular.get(p.id)[dn - ctx.rangeStart]) pushOff('soft', { message: 'もともと出勤しない日です' });
         for (const x of compOffViolations(ctx, st, p.id, dn, ctx.compOffRules.filter((r) => r.level === 'hard'))) pushOff('error', x);
         for (const x of compOffViolations(ctx, st, p.id, dn, ctx.compOffRules.filter((r) => r.level === 'soft'))) pushOff('soft', x);
@@ -680,8 +722,47 @@
     return out;
   }
 
+  // ---------- 個人別勤務表 ----------
+  /**
+   * 職員ごと・日ごとの勤務の状態を返す（表示用）。
+   * 戻り値: {days, rows:[{staffId, cells:[{codes:[...], date}], totals}]}
+   *  codes の値: 'day'(日勤) 'nightIn'(夜勤入り) 'ake'(夜勤明け) 'holidayDay'(休日日勤) 'leave'(休) 'compOff'(代休) 'off'(出勤しない日)
+   */
+  function personalSchedule(input) {
+    const ctx = createContext(input);
+    const st = emptyState(ctx, true);
+    const given = input.assignments || {};
+    for (const slot of ctx.slots) if (given[slot.key] && ctx.staffById.has(given[slot.key])) assign(ctx, st, slot, given[slot.key]);
+    const rows = [];
+    for (const p of ctx.staff) {
+      const list = st.byStaff.get(p.id) || [];
+      const totals = { workDays: 0, day: 0, nightIn: 0, holidayDay: 0, compOff: 0, leave: 0 };
+      const cells = ctx.days.map((day) => {
+        const dn = toDayNum(day.date);
+        const codes = [];
+        const duties = list.filter((a) => a.dayNum === dn);
+        const ake = list.some((a) => a.dayNum === dn - 1 && ctx.times[a.type].overnight);
+        const isOffComp = st.compOff.get(p.id).has(dn);
+        const isLeave = ctx.leave.get(p.id).has(day.date);
+        const regular = ctx.regular.get(p.id)[dn - ctx.rangeStart] === 1 || (!day.isHoliday && (p.workDows || [1, 2, 3, 4, 5]).includes(day.dow) && isLeave);
+        if (ake) codes.push('ake');
+        if (isOffComp) codes.push('compOff');
+        else if (isLeave) codes.push('leave');
+        const nightIn = duties.some((a) => ctx.times[a.type].overnight);
+        if (regular && !ake && !isOffComp && !isLeave && (!nightIn || ctx.settings.nightStartDayWork)) codes.push('day');
+        for (const a of duties) codes.push(ctx.times[a.type].overnight ? 'nightIn' : 'holidayDay');
+        if (!codes.length) codes.push('off');
+        for (const c of codes) if (c in totals) totals[c]++;
+        if (codes.some((c) => c === 'day' || c === 'nightIn' || c === 'ake' || c === 'holidayDay')) totals.workDays++;
+        return { date: day.date, codes };
+      });
+      rows.push({ staffId: p.id, cells, totals });
+    }
+    return { days: ctx.days, rows };
+  }
+
   return {
-    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules,
+    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, shiftTimes, personalSchedule,
     ymd, ymKey, daysInMonth, addMonths, toDayNum, fromDayNum,
     classifyDay, buildDays, buildSlots, typesForDay,
     generate, validate, candidateReasons, recomputeCompOffs,

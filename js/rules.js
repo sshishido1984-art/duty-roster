@@ -19,12 +19,19 @@
   'use strict';
 
   const SHIFT_TYPES = [
-    { id: 'weekdayNight', label: '平日当直', kind: 'weekday' },
-    { id: 'holidayDay', label: '休日日直', kind: 'holiday' },
-    { id: 'holidayNight', label: '休日当直', kind: 'holiday' },
+    { id: 'weekdayNight', label: '平日夜勤', kind: 'weekday' },
+    { id: 'holidayDay', label: '休日日勤', kind: 'holiday' },
+    { id: 'holidayNight', label: '休日夜勤', kind: 'holiday' },
   ];
   const TYPE_IDS = SHIFT_TYPES.map((t) => t.id);
   const TYPE_LABEL = Object.fromEntries(SHIFT_TYPES.map((t) => [t.id, t.label]));
+  /** 勤務区分の表示名を施設の呼び方に合わせて変える（設定画面から呼ぶ） */
+  function setTypeLabels(map) {
+    for (const t of SHIFT_TYPES) {
+      const l = map && map[t.id];
+      if (l) { t.label = l; TYPE_LABEL[t.id] = l; }
+    }
+  }
   const DOW_JA = ['日', '月', '火', '水', '木', '金', '土'];
 
   const registry = new Map();
@@ -168,13 +175,13 @@
     id: 'sameDay',
     name: '同じ日の掛け持ち禁止',
     description: '1人が同じ日に2つ以上の勤務に入らないようにします。',
-    example: '休日日直と休日当直を同じ人が続けて担当しない',
+    example: '休日日勤と休日夜勤を同じ人が続けて担当しない',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 10,
     params: [
-      { key: 'allowDayNight', label: '休日日直→休日当直の連続は認める', type: 'bool', default: false },
+      { key: 'allowDayNight', label: '休日日勤→休日夜勤の連続は認める（勤務時間が重なる場合は認めません）', type: 'bool', default: false },
       STAFF_PARAM,
     ],
-    summary: (p, h) => describeStaff(p.staff, h) + 'は、同じ日に2つ以上の勤務に入らない' + (p.allowDayNight ? '（休日日直→休日当直の連続は可）' : ''),
+    summary: (p, h) => describeStaff(p.staff, h) + 'は、同じ日に2つ以上の勤務に入らない' + (p.allowDayNight ? '（休日日勤→休日夜勤の連続は可）' : ''),
     check(v, id, slot, p) {
       if (!matchStaff(p.staff, v.staff(id))) return [];
       for (const a of v.list(id)) {
@@ -191,10 +198,10 @@
     id: 'restInterval',
     name: '勤務間隔',
     description: 'ある勤務のあと、決めた日数のあいだ次の勤務を入れないようにします。勤務の種類ごとに設定できます。',
-    example: '当直明けの翌日は入れない／休日当直のあと3日は勤務を入れない',
+    example: '夜勤明けの日は入れない／休日夜勤のあと3日は勤務を入れない',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 8,
     params: [
-      { key: 'days', label: '空ける日数', type: 'int', min: 1, max: 31, default: 1, help: '1 = 翌日は入れない。2 = 2日後まで入れない' },
+      { key: 'days', label: '空ける日数', type: 'int', min: 1, max: 31, default: 1, help: '1 = 翌日（夜勤なら明けの日）は入れない。2 = 2日後まで入れない' },
       { key: 'fromTypes', label: '先の勤務', type: 'types', help: '何も選ばなければ、すべての勤務' },
       { key: 'toTypes', label: '後の勤務', type: 'types', help: '何も選ばなければ、すべての勤務' },
       STAFF_PARAM,
@@ -219,7 +226,7 @@
     id: 'windowMax',
     name: '回数の上限',
     description: '決めた期間（その月、または連続するN日間）に入れる回数の上限を決めます。日・曜日・勤務の種類で絞り込めます。',
-    example: '休日の勤務は月2回まで／連続する7日間に2回まで／金曜の当直は月1回まで',
+    example: '休日の勤務は月2回まで／連続する7日間に2回まで／金曜の夜勤は月1回まで',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 6,
     params: [
       { key: 'max', label: '上限回数', type: 'int', min: 0, max: 31, default: 2 },
@@ -285,7 +292,7 @@
     id: 'forbid',
     name: '入れない日・勤務',
     description: '条件に当てはまる職員を、決めた日・曜日・勤務に入れないようにします。毎週決まった曜日の不可や、職種・経験による制限に使います。',
-    example: '新人は休日当直に入れない／Aさんは毎週水曜に入れない',
+    example: '新人は休日夜勤に入れない／Aさんは毎週水曜に入れない',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 8,
     params: [
       STAFF_PARAM,
@@ -331,7 +338,7 @@
     id: 'dayCoverage',
     name: 'その日に必要な人',
     description: 'その日の担当者のなかに、条件に当てはまる人（例: 経験者）を必ず何人か含めるようにします。',
-    example: '休日の日直・当直のどちらかは経験者にする',
+    example: '休日の日勤・夜勤のどちらかは経験者にする',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 8,
     checkInValidate: false,
     params: [
@@ -455,20 +462,20 @@
   register({
     id: 'consecutiveWork',
     name: '連続勤務の上限',
-    description: '通常の出勤日と当直・日直を合わせて、連続して勤務する日数の上限を決めます。超える場合は、その区間の通常出勤日に代休を自動で入れます（代休は「代休の条件」を満たす日から選びます）。',
+    description: '通常の出勤日と夜勤・休日日勤を合わせて、連続して勤務する日数の上限を決めます。超える場合は、その区間の通常出勤日に代休を自動で入れます（代休は「代休の条件」を満たす日から選びます）。',
     example: '7日以上連続して勤務しない（超えたら代休を入れる）',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
     penaltyAlwaysWeighted: true,
     params: [
       { key: 'maxDays', label: '連続勤務の上限（日）', type: 'int', min: 1, max: 13, default: 6, help: '6 = 7日連続にはしない' },
-      { key: 'autoCompOff', label: '上限を超えるときは代休を自動で入れる', type: 'bool', default: true, help: 'オフにすると、上限を超える当直・日直そのものを入れません' },
-      { key: 'countTypes', label: '勤務日として数える当直・日直', type: 'types', help: '何も選ばなければ、すべて数えます' },
-      { key: 'countPostNight', label: '当直明けの日も勤務日として数える', type: 'bool', default: false },
+      { key: 'autoCompOff', label: '上限を超えるときは代休を自動で入れる', type: 'bool', default: true, help: 'オフにすると、上限を超える夜勤・休日日勤そのものを入れません' },
+      { key: 'countTypes', label: '勤務日として数える勤務', type: 'types', help: '何も選ばなければ、すべて数えます' },
+      { key: 'countPostNight', label: '夜勤明けの日も勤務日として数える', type: 'bool', default: true, help: '明けの日は朝まで勤務するため休日にはなりません。休日の確保を目的とする場合はオンのままにしてください' },
       STAFF_PARAM,
     ],
     summary: (p, h) => describeStaff(p.staff, h) + 'は、' + (p.maxDays + 1) + '日以上連続して勤務しない' +
-      (p.autoCompOff ? '（超えるときは代休を自動で入れる）' : '（超える当直・日直は入れない）') +
-      (p.countPostNight ? '。当直明けも勤務日に数える' : ''),
+      (p.autoCompOff ? '（超えるときは代休を自動で入れる）' : '（超える夜勤・休日日勤は入れない）') +
+      (p.countPostNight ? '。夜勤明けも勤務日に数える' : '。夜勤明けは勤務日に数えない'),
     _need(runs, max) { let n = 0; for (const r of runs) if (r.len > max) n += Math.floor(r.len / (max + 1)); return n; },
     _over(v, id, p, extraSlot) { return v.workRuns(id, p, extraSlot).filter((r) => r.len > p.maxDays && v.inMonth(r)); },
     check(v, id, slot, p) {
@@ -508,7 +515,7 @@
     id: 'compOffWindow',
     target: 'compOff',
     name: '代休を取る時期',
-    description: '代休を、休日の勤務（日直・当直）から決めた日数以内の日に取るようにします。',
+    description: '代休を、休日の勤務（休日日勤・休日夜勤）から決めた日数以内の日に取るようにします。',
     example: '代休は休日勤務から14日以内に取る',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
     params: [
@@ -603,7 +610,7 @@
 
   return {
     SHIFT_TYPES, TYPE_IDS, TYPE_LABEL, DOW_JA,
-    register, get, list, createRule, fillParams, ruleName, summarize,
+    setTypeLabels, register, get, list, createRule, fillParams, ruleName, summarize,
     matchStaff, matchType, matchDay, matchDates, describeStaff, describeTypes, describeDays,
   };
 });

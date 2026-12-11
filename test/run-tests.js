@@ -69,8 +69,8 @@ test('全枠が埋まり、必須条件違反がない', () => {
   const input = baseInput();
   const r = S.generate(input, { seed: 1 });
   assert.strictEqual(r.unfilled.length, 0);
-  const v = S.validate(Object.assign({}, input, { assignments: r.assignments }));
-  assert.deepStrictEqual(v.issues, []);
+  const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error' || i.level === 'warn'), []);
 });
 
 test('回数が均等（区分ごとの差が1以内）', () => {
@@ -295,6 +295,61 @@ test('月をまたぐ連続勤務は、翌月の作成時に翌月の日へ代�
   if (crossing.length) {
     const who = crossing[0].staffId;
     assert.ok((rf.compOff[who] || []).some((c) => c.date <= '2027-02-07'), who + ' に2月初めの代休がない');
+  }
+});
+
+console.log('勤務時間・夜勤明け');
+function overlaps(assignments) {
+  // 夜勤(16:30-翌9:30)の翌日に休日日勤(8:30-)、同じ日の休日日勤(-17:15)と夜勤(16:30-) は1人では不可能
+  const bad = [];
+  const byStaff = {};
+  for (const [k, id] of Object.entries(assignments)) (byStaff[id] = byStaff[id] || []).push(k.split('|'));
+  for (const [id, list] of Object.entries(byStaff)) for (const [d1, t1] of list) for (const [d2, t2] of list) {
+    if (d1 === d2 && t1 === t2) continue;
+    const next = S.fromDayNum(S.toDayNum(d1) + 1);
+    if (t1 !== 'holidayDay' && d2 === next && t2 === 'holidayDay') bad.push(id + ' ' + d1 + t1 + '→' + d2 + t2);
+    if (d1 === d2 && t1 === 'holidayDay' && t2 === 'holidayNight') bad.push(id + ' ' + d1);
+  }
+  return bad;
+}
+test('勤務間隔の条件を外しても、夜勤明けと休日日勤・同日の日勤と夜勤は重ならない', () => {
+  const rules = S.defaultRules({}).filter((r) => r.type !== 'restInterval' && r.type !== 'sameDay');
+  const r = S.generate(baseInput({ staff: makeStaff(6), rules }), { seed: 41 });
+  assert.deepStrictEqual(overlaps(r.assignments), []);
+});
+test('時間を変えて重ならなくすれば、同じ日の日勤→夜勤も可能になる', () => {
+  const settings = { cumulativeScope: 'none', shiftDefs: { holidayDay: { label: '休日日勤', start: '08:30', end: '16:30' } } };
+  const input = baseInput({ settings, rules: S.defaultRules({}).filter((r) => r.type !== 'sameDay') });
+  const v = S.validate(Object.assign({}, input, { assignments: { '2026-12-05|holidayDay': 'p0', '2026-12-05|holidayNight': 'p0' } }));
+  assert.ok(!v.issues.some((i) => i.message.includes('重なる')));
+  const v2 = S.validate(Object.assign({}, baseInput({ rules: S.defaultRules({}).filter((r) => r.type !== 'sameDay') }), { assignments: { '2026-12-05|holidayDay': 'p0', '2026-12-05|holidayNight': 'p0' } }));
+  assert.ok(v2.issues.some((i) => i.message.includes('重なる')));
+});
+test('個人別勤務表: 夜勤入り・明け・日勤・休日日勤・代休が区別される', () => {
+  const input = baseInput({
+    assignments: { '2026-12-01|weekdayNight': 'p0', '2026-12-05|holidayDay': 'p1', '2026-12-05|holidayNight': 'p0' },
+    compOff: { p1: [{ date: '2026-12-08', auto: false }] }, leave: { p2: ['2026-12-03'] },
+  });
+  const ps = S.personalSchedule(input);
+  const row = (id) => ps.rows.find((r) => r.staffId === id).cells;
+  const at = (id, d) => row(id)[d - 1].codes.join(',');
+  assert.strictEqual(at('p0', 1), 'nightIn');      // 火: 夜勤入り（日中の日勤なし）
+  assert.strictEqual(at('p0', 2), 'ake');          // 水: 明け
+  assert.strictEqual(at('p0', 3), 'day');          // 木: 日勤
+  assert.strictEqual(at('p0', 5), 'nightIn');      // 土: 休日夜勤入り
+  assert.strictEqual(at('p0', 6), 'ake');          // 日: 明け
+  assert.strictEqual(at('p1', 5), 'holidayDay');   // 土: 休日日勤
+  assert.strictEqual(at('p1', 6), 'off');          // 日: 休み
+  assert.strictEqual(at('p1', 8), 'compOff');      // 火: 代休
+  assert.strictEqual(at('p2', 3), 'leave');        // 木: 休
+  const s2 = S.personalSchedule(Object.assign({}, input, { settings: { cumulativeScope: 'none', nightStartDayWork: true } }));
+  assert.strictEqual(s2.rows[0].cells[0].codes.join(','), 'day,nightIn');
+});
+test('代休は夜勤明けの日には入らない', () => {
+  const r = S.generate(baseInput({ staff: makeStaff(5) }), { seed: 42 });
+  for (const [id, list] of Object.entries(r.compOff)) for (const c of list) {
+    const prev = S.fromDayNum(S.toDayNum(c.date) - 1);
+    assert.ok(!['weekdayNight', 'holidayNight'].some((t) => r.assignments[prev + '|' + t] === id), id + ' ' + c.date + ' は明け');
   }
 });
 

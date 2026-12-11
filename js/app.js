@@ -6,7 +6,7 @@
   const R = window.DutyRules;
   const STORAGE_KEY = 'dutyRoster.v1'; // 旧版のデータもこのキーのまま読み込んで移行する
   const TYPES = S.SHIFT_TYPES;
-  const TYPE_LABEL = Object.fromEntries(TYPES.map((t) => [t.id, t.label]));
+  const TYPE_LABEL = R.TYPE_LABEL; // 設定の「勤務の名前」で書き換わる
   const DOW = S.DOW_JA;
   const DEFAULT_WORK_DOWS = [1, 2, 3, 4, 5];
 
@@ -36,6 +36,9 @@
     if (!obj || typeof obj !== 'object') return st;
     st.settings = Object.assign(S.defaultSettings(), obj.settings || {});
     st.settings.enabledTypes = Object.assign(S.defaultSettings().enabledTypes, (obj.settings || {}).enabledTypes || {});
+    const defs = S.defaultSettings().shiftDefs, saved = (obj.settings || {}).shiftDefs || {};
+    st.settings.shiftDefs = Object.fromEntries(Object.keys(defs).map((k) => [k, Object.assign({}, defs[k], saved[k] || {})]));
+    st.settings.regularDay = Object.assign(S.defaultSettings().regularDay, (obj.settings || {}).regularDay || {});
     st.staff = Array.isArray(obj.staff) ? obj.staff.map((p) => ({
       id: String(p.id), name: String(p.name || ''), active: p.active !== false,
       maxPerMonth: p.maxPerMonth === '' || p.maxPerMonth === undefined ? null : p.maxPerMonth,
@@ -51,6 +54,11 @@
   }
 
   let state = load() || defaultState();
+  function applyLabels() {
+    R.setTypeLabels(Object.fromEntries(Object.entries(state.settings.shiftDefs || {}).map(([k, d]) => [k, d.label])));
+  }
+  applyLabels();
+  function timeRange(d) { return d ? d.start + '〜' + (d.end <= d.start ? '翌' : '') + d.end : ''; }
   const today = new Date();
   const next = S.addMonths(today.getFullYear(), today.getMonth() + 1, 1); // 既定は翌月（来月分を作る想定）
   const ui = { tab: 'roster', y: next.y, m: next.m, busy: false };
@@ -185,7 +193,7 @@
     document.getElementById('month-label').textContent = ui.y + '年' + ui.m + '月';
     document.querySelectorAll('.tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab)));
     showStorageWarning();
-    const fn = { roster: renderRoster, requests: renderRequests, rules: renderRules, staff: renderStaff, settings: renderSettings, data: renderData }[ui.tab];
+    const fn = { roster: renderRoster, personal: renderPersonal, requests: renderRequests, rules: renderRules, staff: renderStaff, settings: renderSettings, data: renderData }[ui.tab];
     $view.innerHTML = fn();
   }
 
@@ -229,8 +237,10 @@
       statusChip(softs.length === 0 ? 'ok' : 'soft', softs.length === 0 ? '努力目標もすべて達成' : '努力目標の未達 ' + softs.length + '件') +
       '</div>';
 
+    const akeByDate = akeMap(md);
     html += '<div class="layout-2col"><div class="table-wrap roster-wrap"><table class="roster' + (showCompOff ? ' with-compoff' : '') + '"><thead><tr><th>日付</th><th>曜</th><th>区分</th>' +
-      types.map((t) => '<th>' + esc(t.label) + '</th>').join('') + (showCompOff ? '<th class="col-compoff">代休</th>' : '') + '</tr></thead><tbody>';
+      types.map((t) => '<th>' + esc(t.label) + '<br><small>' + esc(timeRange(state.settings.shiftDefs[t.id])) + '</small></th>').join('') +
+      '<th class="col-ake">夜勤明け<br><small>〜' + esc(nightEnd()) + '</small></th>' + (showCompOff ? '<th class="col-compoff">代休</th>' : '') + '</tr></thead><tbody>';
 
     for (const day of days) {
       const dayTypes = S.typesForDay(day, state.settings);
@@ -243,6 +253,7 @@
         const key = day.date + '|' + t.id;
         html += rosterCell(key, md, issuesByKey[key] || [], input);
       }
+      html += '<td class="ake-cell">' + (akeByDate[day.date] || []).map((id) => '<span class="tag-ake">' + esc(staffName(id)) + '</span>').join('') + '</td>';
       if (showCompOff) {
         html += '<td class="compoff-cell">' + compOffOnDate(md, day.date).map((c) =>
           '<span class="tag-off' + (c.auto ? ' auto' : '') + '" title="' + (c.auto ? '自動で入れた代休' : '手動で入れた代休') + '">' + esc(staffName(c.id)) + '</span>').join('') + '</td>';
@@ -253,6 +264,26 @@
 
     html += '<aside class="side">' + renderStats(result.counts, input.priorCounts, showCompOff) + renderIssues(result.issues, md) + '</aside></div>';
     return html;
+  }
+
+  /** 夜勤（日付をまたぐ勤務）の翌日 = 明けの日 → 職員IDの一覧（前月末の夜勤も含む） */
+  function akeMap(md) {
+    const out = {};
+    const add = (date, type, id) => {
+      const d = state.settings.shiftDefs[type];
+      if (!d || !(d.end <= d.start)) return;
+      const next = S.fromDayNum(S.toDayNum(date) + 1);
+      (out[next] = out[next] || []).push(id);
+    };
+    for (const [k, id] of Object.entries(md.assignments)) { const [date, type] = k.split('|'); add(date, type, id); }
+    const prev = S.addMonths(ui.y, ui.m, -1);
+    const pm = peekMonth(S.ymKey(prev.y, prev.m));
+    if (pm) for (const [k, id] of Object.entries(pm.assignments || {})) { const [date, type] = k.split('|'); add(date, type, id); }
+    return out;
+  }
+  function nightEnd() {
+    const n = Object.values(state.settings.shiftDefs).find((d) => d.end <= d.start);
+    return n ? n.end : '';
   }
 
   function statusChip(level, text) { return '<span class="chip ' + level + '">' + esc(text) + '</span>'; }
@@ -360,14 +391,16 @@
     const md = monthData();
     const types = enabledTypes();
     const showCompOff = hasCompOffRule() || Object.keys(md.compOff).length > 0;
-    const head = ['日付', '曜日', '区分'].concat(types.map((t) => t.label), showCompOff ? ['代休'] : []);
+    const head = ['日付', '曜日', '区分'].concat(types.map((t) => t.label), ['夜勤明け'], showCompOff ? ['代休'] : []);
     const rows = [];
+    const ake = akeMap(md);
     for (const day of S.buildDays(ui.y, ui.m, state.settings)) {
       const dayTypes = S.typesForDay(day, state.settings);
       rows.push({
         day,
         cells: [day.date, day.dowLabel, day.national || day.custom || (day.isHoliday ? '休日' : '平日')]
           .concat(types.map((t) => (dayTypes.includes(t.id) ? (md.assignments[day.date + '|' + t.id] ? staffName(md.assignments[day.date + '|' + t.id]) : '') : '-')),
+            [(ake[day.date] || []).map(staffName).join('・')],
             showCompOff ? [compOffOnDate(md, day.date).map((c) => staffName(c.id)).join('・')] : []),
       });
     }
@@ -384,7 +417,7 @@
     const { head, rows } = rosterRows();
     const counts = S.validate(buildInput()).counts;
     const types = enabledTypes();
-    let html = '<h1>' + ui.y + '年' + ui.m + '月 当直表</h1><table class="print-table"><thead><tr>' + head.map((h, i) => '<th>' + esc(i === 0 ? '日' : h) + '</th>').join('') + '</tr></thead><tbody>';
+    let html = '<h1>' + ui.y + '年' + ui.m + '月 当直表</h1><p class="print-note">' + esc(TYPES.filter((t) => state.settings.enabledTypes[t.id]).map((t) => t.label + ' ' + timeRange(state.settings.shiftDefs[t.id])).join('　')) + '</p><table class="print-table"><thead><tr>' + head.map((h, i) => '<th>' + esc(i === 0 ? '日' : h) + '</th>').join('') + '</tr></thead><tbody>';
     for (const r of rows) html += '<tr class="' + dayClass(r.day) + '">' + r.cells.map((c, i) => '<td>' + esc(i === 0 ? String(Number(c.slice(8))) : i === 2 && c === '平日' ? '' : c) + '</td>').join('') + '</tr>';
     html += '</tbody></table><h2>回数</h2><table class="print-table small"><tbody>' + state.staff.filter((p) => p.active).map((p) =>
       '<tr><td>' + esc(p.name) + '</td>' + types.map((t) => '<td>' + esc(t.label) + ' ' + ((counts[p.id] || {})[t.id] || 0) + '</td>').join('') +
@@ -393,11 +426,94 @@
     window.print();
   }
 
+  // ---------------- 個人別勤務表 ----------------
+  function codeDefs() {
+    const sd = state.settings.shiftDefs, rd = state.settings.regularDay;
+    const night = Object.values(sd).find((d) => d.end <= d.start) || { start: '', end: '' };
+    return {
+      day: { mark: '日', name: rd.label, time: rd.start + '〜' + rd.end },
+      holidayDay: { mark: '日', name: sd.holidayDay.label, time: sd.holidayDay.start + '〜' + sd.holidayDay.end },
+      nightIn: { mark: '入', name: '夜勤入り', time: night.start + '〜' },
+      ake: { mark: '明', name: '夜勤明け', time: '〜' + night.end },
+      compOff: { mark: '代', name: '代休', time: '' },
+      leave: { mark: '休', name: '休み（年休など）', time: '' },
+      off: { mark: '', name: '出勤しない日', time: '' },
+    };
+  }
+
+  function personalData() {
+    return S.personalSchedule(buildInput());
+  }
+
+  function renderPersonal() {
+    if (state.staff.length === 0) return emptyStaffNotice();
+    const md = monthData();
+    const ps = personalData();
+    const C = codeDefs();
+    const people = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; });
+    let html = '<section class="toolbar"><div class="legend">' +
+      ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => '<span class="lg"><b class="code c-' + k + '">' + C[k].mark + '</b>' + esc(C[k].name) + (C[k].time ? ' <small>' + esc(C[k].time) + '</small>' : '') + '</span>').join('') +
+      '</div><span class="spacer"></span><button type="button" class="btn" data-action="export-personal-csv">CSV出力</button><button type="button" class="btn" data-action="print-personal">印刷</button></section>' +
+      '<p class="hint">夜勤は「入」の日の' + esc(C.nightIn.time) + 'から、「明」の日の' + esc(C.ake.time.replace('〜', '')) + 'までです。休日の欄の「日」は休日日勤です。下の「日勤の人数」は、その日に日勤（休日日勤を含む）で出勤している人数です。</p>' +
+      '<div class="table-wrap"><table class="personal"><thead><tr><th class="sticky">職員</th>' +
+      ps.days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
+      '<th>出勤<br>日数</th><th>夜勤</th><th>休日<br>日勤</th><th>代休</th><th>休</th></tr></thead><tbody>';
+    const dayCount = ps.days.map(() => 0);
+    for (const r of people) {
+      html += '<tr><th class="sticky">' + esc(staffName(r.staffId)) + '</th>' + r.cells.map((c, i) => {
+        const day = ps.days[i];
+        if (c.codes.includes('day') || c.codes.includes('holidayDay')) dayCount[i]++;
+        const nightType = TYPES.find((t) => md.assignments[c.date + '|' + t.id] === r.staffId && state.settings.shiftDefs[t.id].end <= state.settings.shiftDefs[t.id].start);
+        const title = c.codes.map((k) => (k === 'nightIn' && nightType ? nightType.label + '（入り）' : C[k].name) + (C[k].time ? ' ' + C[k].time : '')).join(' / ');
+        return '<td class="pc ' + dayClass(day) + ' ' + c.codes.map((k) => 'c-' + k).join(' ') + '" title="' + esc(title) + '">' +
+          c.codes.filter((k) => k !== 'off').map((k) => '<span class="code c-' + k + '">' + C[k].mark + '</span>').join('') + '</td>';
+      }).join('') +
+        '<td class="num">' + r.totals.workDays + '</td><td class="num">' + r.totals.nightIn + '</td><td class="num">' + r.totals.holidayDay + '</td><td class="num">' + r.totals.compOff + '</td><td class="num">' + r.totals.leave + '</td></tr>';
+    }
+    html += '</tbody><tfoot><tr><th class="sticky">日勤の人数</th>' + dayCount.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + '">' + n + '</td>').join('') + '<td colspan="5"></td></tr></tfoot></table></div>';
+    return html;
+  }
+
+  function personalRows() {
+    const ps = personalData();
+    const C = codeDefs();
+    const head = ['職員'].concat(ps.days.map((d) => Number(d.date.slice(8)) + '(' + d.dowLabel + ')'), ['出勤日数', '夜勤', '休日日勤', '代休', '休']);
+    const rows = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; }).map((r) => ({
+      name: staffName(r.staffId),
+      cells: r.cells.map((c) => c.codes.filter((k) => k !== 'off').map((k) => C[k].mark).join('/')),
+      totals: [r.totals.workDays, r.totals.nightIn, r.totals.holidayDay, r.totals.compOff, r.totals.leave],
+    }));
+    return { head, rows, days: ps.days, C };
+  }
+
+  function personalCsv() {
+    const { head, rows, C } = personalRows();
+    const cell = (v) => (/[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
+    const legend = ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => C[k].mark + '=' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join(' ');
+    const lines = [[ui.y + '年' + ui.m + '月 個人別勤務表'], [legend], head].concat(rows.map((r) => [r.name].concat(r.cells, r.totals)));
+    return '\ufeff' + lines.map((l) => l.map((v) => cell(String(v))).join(',')).join('\r\n') + '\r\n';
+  }
+
+  function printPersonal() {
+    const { head, rows, days, C } = personalRows();
+    let html = '<h1>' + ui.y + '年' + ui.m + '月 個人別勤務表</h1><p class="print-note">' +
+      esc(['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => C[k].mark + '：' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join('　')) + '</p>' +
+      '<table class="print-table personal-print"><thead><tr>' + head.map((h, i) => '<th class="' + (i > 0 && i <= days.length ? dayClass(days[i - 1]) : '') + '">' + esc(h).replace('(', '<br>').replace(')', '') + '</th>').join('') + '</tr></thead><tbody>' +
+      rows.map((r) => '<tr><td>' + esc(r.name) + '</td>' + r.cells.map((c, i) => '<td class="' + dayClass(days[i]) + '">' + esc(c) + '</td>').join('') + r.totals.map((t) => '<td>' + t + '</td>').join('') + '</tr>').join('') +
+      '</tbody></table>';
+    document.getElementById('print-area').innerHTML = html;
+    const pageStyle = document.createElement('style');
+    pageStyle.textContent = '@page { size: A4 landscape; margin: 8mm; }';
+    document.head.appendChild(pageStyle);
+    window.print();
+    pageStyle.remove();
+  }
+
   // ---------------- 不可日・希望日・休・代休 ----------------
   const MARKS = {
-    ng: { label: '×', name: '不可日', desc: '当直・日直に入れない（通常の勤務はする）' },
-    leave: { label: '休', name: '休み', desc: '年休など。出勤せず、当直・日直にも入れない' },
-    wish: { label: '○', name: '希望日', desc: 'できるだけ当直・日直に入れる' },
+    ng: { label: '×', name: '不可日', desc: '夜勤・休日日勤に入れない（平日の日勤はする）' },
+    leave: { label: '休', name: '休み', desc: '年休など。出勤せず、夜勤・休日日勤にも入れない' },
+    wish: { label: '○', name: '希望日', desc: 'できるだけ夜勤・休日日勤に入れる' },
     off: { label: '代', name: '代休（手動）', desc: '手で決めた代休。自動作成でも動かさない' },
   };
   const CYCLE = ['', 'ng', 'leave', 'wish', 'off'];
@@ -461,7 +577,7 @@
   // ---------------- 条件 ----------------
   function ruleGroup(def) { return def.target === 'compOff' || def.id === 'consecutiveWork' ? 'compOff' : 'duty'; }
   const GROUPS = [
-    { id: 'duty', title: '当直・日直の条件', hint: '誰をどの枠に入れるかの条件です。' },
+    { id: 'duty', title: '夜勤・休日日勤の条件', hint: '誰をどの枠に入れるかの条件です。' },
     { id: 'compOff', title: '連続勤務と代休の条件', hint: '連続勤務の上限を超えたときに入れる代休の条件です。代休は「必須」の条件をすべて満たす日から選び、「努力目標」はなるべく満たします。' },
   ];
 
@@ -706,8 +822,20 @@
     const hol = H.listHolidays(ui.y);
     let html = '<section class="card"><h2>勤務区分</h2>' +
       TYPES.map((t) => '<label class="check"><input type="checkbox" data-setting="type" data-type="' + t.id + '"' + (s.enabledTypes[t.id] ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') +
-      '<label class="check"><input type="checkbox" data-setting="saturdayAsHoliday"' + (s.saturdayAsHoliday ? ' checked' : '') + '> 土曜日を休日として扱う（休日日直・休日当直の枠を作り、通常の出勤日にしない）</label>' +
+      '<label class="check"><input type="checkbox" data-setting="saturdayAsHoliday"' + (s.saturdayAsHoliday ? ' checked' : '') + '> 土曜日を休日として扱う（休日日勤・休日夜勤の枠を作り、通常の出勤日にしない）</label>' +
       '<p class="hint">勤務間隔・連続勤務・回数の上限などは「条件」タブで設定します。</p></section>';
+
+    html += '<section class="card"><h2>勤務の名前と時間</h2>' +
+      '<p class="hint">終了が開始より早い時刻なら、翌日にまたがる勤務（夜勤）として扱い、翌日を「明け」にします。時間が重なる勤務には、同じ人を入れません（例: 夜勤明け〜9:30 の日の 8:30〜 の日勤）。</p>' +
+      '<table class="shift-defs"><thead><tr><th>区分</th><th>表示名</th><th>開始</th><th>終了</th><th></th></tr></thead><tbody>' +
+      '<tr><td>平日の通常勤務</td><td><input type="text" data-def="regularDay" data-k="label" value="' + esc(s.regularDay.label) + '"></td>' +
+      '<td><input type="time" data-def="regularDay" data-k="start" value="' + esc(s.regularDay.start) + '"></td><td><input type="time" data-def="regularDay" data-k="end" value="' + esc(s.regularDay.end) + '"></td><td class="hint">全員の平日の勤務</td></tr>' +
+      TYPES.map((t) => { const d = s.shiftDefs[t.id]; return '<tr><td>' + (t.kind === 'weekday' ? '平日の枠' : '休日の枠') + '</td>' +
+        '<td><input type="text" data-def="' + t.id + '" data-k="label" value="' + esc(d.label) + '"></td>' +
+        '<td><input type="time" data-def="' + t.id + '" data-k="start" value="' + esc(d.start) + '"></td><td><input type="time" data-def="' + t.id + '" data-k="end" value="' + esc(d.end) + '"></td>' +
+        '<td class="hint">' + (d.end <= d.start ? '翌日にまたがる（翌日が明け）' : '') + '</td></tr>'; }).join('') +
+      '</tbody></table>' +
+      '<label class="check"><input type="checkbox" data-setting="nightStartDayWork"' + (s.nightStartDayWork ? ' checked' : '') + '> 平日の夜勤入りの日も、日中は通常勤務をする（オフ: 夜勤入りの日は夜勤の開始時刻から出勤）</label></section>';
 
     html += '<section class="card"><h2>回数の均等化で使う累計</h2>' +
       ['none:今月だけで均等にする', 'fiscalYear:年度（4月〜翌3月）の累計で均等にする', 'calendarYear:暦年（1月〜12月）の累計で均等にする'].map((o) => {
@@ -803,6 +931,8 @@
       }
       case 'export-csv': download('当直表_' + ym() + '.csv', rosterCsv(), 'text/csv'); return;
       case 'print': printRoster(); return;
+      case 'export-personal-csv': download('個人別勤務表_' + ym() + '.csv', personalCsv(), 'text/csv'); return;
+      case 'print-personal': printPersonal(); return;
       case 'toggle-req': toggleRequest(b.dataset.staff, b.dataset.date); return;
       case 'add-staff': {
         const n = addStaff(document.getElementById('new-staff').value.split(/\r?\n/));
@@ -932,6 +1062,18 @@
       }
       save();
       render();
+      return;
+    }
+    if (el.dataset.def) {
+      const s = state.settings;
+      const target = el.dataset.def === 'regularDay' ? s.regularDay : s.shiftDefs[el.dataset.def];
+      const v = el.value.trim();
+      if (el.dataset.k === 'label') { if (v) target.label = v; }
+      else if (/^\d{2}:\d{2}$/.test(v)) target[el.dataset.k] = v;
+      applyLabels();
+      save();
+      render();
+      toast('勤務の名前・時間を保存しました');
       return;
     }
     if (el.dataset.setting) {
