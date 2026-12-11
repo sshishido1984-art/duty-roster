@@ -51,17 +51,17 @@
 
 | id | 名前 | 対象 | 守り方 |
 |---|---|---|---|
-| sameDay | 同じ日の掛け持ち禁止 | 当直 | 必須/努力 |
-| restInterval | 勤務間隔 | 当直 | 必須/努力 |
-| windowMax | 回数の上限（月・連続N日間） | 当直 | 必須/努力 |
-| minCount | 回数の下限 | 当直 | 必須/努力 |
-| forbid | 入れない日・勤務 | 当直 | 必須/努力 |
-| pairApart | 組み合わせの禁止 | 当直 | 必須/努力 |
-| dayCoverage | その日に必要な人 | 当直 | 必須/努力 |
-| balance | 回数の均等化 | 当直 | 努力 |
-| spread | 勤務を詰めすぎない | 当直 | 努力 |
-| wishes | 希望日を優先 | 当直 | 努力 |
-| consecutiveWork | 連続勤務の上限（代休の自動振り分け） | 当直＋代休 | 必須/努力 |
+| sameDay | 同じ日の掛け持ち禁止 | 夜勤・休日日勤 | 必須/努力 |
+| restInterval | 勤務間隔 | 夜勤・休日日勤 | 必須/努力 |
+| windowMax | 回数の上限（月・連続N日間） | 夜勤・休日日勤 | 必須/努力 |
+| minCount | 回数の下限 | 夜勤・休日日勤 | 必須/努力 |
+| forbid | 入れない日・勤務 | 夜勤・休日日勤 | 必須/努力 |
+| pairApart | 組み合わせの禁止 | 夜勤・休日日勤 | 必須/努力 |
+| dayCoverage | その日に必要な人 | 夜勤・休日日勤 | 必須/努力 |
+| balance | 回数の均等化 | 夜勤・休日日勤 | 努力 |
+| spread | 勤務を詰めすぎない | 夜勤・休日日勤 | 努力 |
+| wishes | 希望日を優先 | 夜勤・休日日勤 | 努力 |
+| consecutiveWork | 連続勤務の上限（代休の自動振り分け） | 夜勤・休日日勤＋代休 | 必須/努力 |
 | compOffWindow | 代休を取る時期 | 代休 | 必須/努力 |
 | compOffDailyMax | 同じ日の代休の人数 | 代休 | 必須/努力 |
 | compOffForbid | 代休にしない日 | 代休 | 必須/努力 |
@@ -85,7 +85,7 @@
 
 ### 実装するメソッド（必要なものだけ）
 
-当直の条件（`target: 'duty'`、既定）:
+夜勤・休日日勤の条件（`target: 'duty'`、既定）:
 
 | メソッド | 役割 |
 |---|---|
@@ -109,12 +109,12 @@
 ```js
 register({
   id: 'nightAfterHoliday',             // 保存データに残るので、後から変えない
-  name: '休日勤務の翌日の当直禁止',
-  description: '休日の日直・当直の翌日に、平日当直を入れないようにします。',
-  example: '日曜の日直の翌日（月曜）の当直には入れない',
+  name: '休日勤務の翌日の夜勤禁止',
+  description: '休日の日勤・夜勤の翌日に、平日夜勤を入れないようにします。',
+  example: '日曜の日勤の翌日（月曜）の夜勤には入れない',
   levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
   params: [STAFF_PARAM],
-  summary: (p, h) => describeStaff(p.staff, h) + 'は、休日勤務の翌日に平日当直を入れない',
+  summary: (p, h) => describeStaff(p.staff, h) + 'は、休日勤務の翌日に平日夜勤を入れない',
   check(v, id, slot, p) {
     if (slot.type !== 'weekdayNight' || !matchStaff(p.staff, v.staff(id))) return [];
     const prev = v.list(id).find((a) => a.dayNum === slot.dayNum - 1 && a.day.isHoliday);
