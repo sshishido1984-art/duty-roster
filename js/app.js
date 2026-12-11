@@ -3,13 +3,17 @@
   'use strict';
   const S = window.DutyScheduler;
   const H = window.JPHolidays;
-  const STORAGE_KEY = 'dutyRoster.v1';
+  const R = window.DutyRules;
+  const STORAGE_KEY = 'dutyRoster.v1'; // 旧版のデータもこのキーのまま読み込んで移行する
   const TYPES = S.SHIFT_TYPES;
   const TYPE_LABEL = Object.fromEntries(TYPES.map((t) => [t.id, t.label]));
+  const DOW = S.DOW_JA;
+  const DEFAULT_WORK_DOWS = [1, 2, 3, 4, 5];
 
   // ---------------- 状態・保存 ----------------
   function defaultState() {
-    return { version: 1, settings: S.defaultSettings(), staff: [], months: {} };
+    const settings = S.defaultSettings();
+    return { version: 2, settings, staff: [], rules: S.defaultRules(settings), months: {} };
   }
 
   let storageOk = true;
@@ -36,8 +40,13 @@
       id: String(p.id), name: String(p.name || ''), active: p.active !== false,
       maxPerMonth: p.maxPerMonth === '' || p.maxPerMonth === undefined ? null : p.maxPerMonth,
       types: Object.assign({ weekdayNight: true, holidayDay: true, holidayNight: true }, p.types || {}),
+      tags: Array.isArray(p.tags) ? p.tags.map(String) : [],
+      workDows: Array.isArray(p.workDows) ? p.workDows.map(Number) : DEFAULT_WORK_DOWS.slice(),
     })) : [];
+    // 旧版（条件の仕組みがない版）は、勤務間隔などの設定から条件を作る
+    st.rules = Array.isArray(obj.rules) ? obj.rules : S.defaultRules(st.settings);
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
+    st.version = 2;
     return st;
   }
 
@@ -49,16 +58,20 @@
   function ym() { return S.ymKey(ui.y, ui.m); }
   function monthData(key) {
     key = key || ym();
-    if (!state.months[key]) state.months[key] = { assignments: {}, locks: {}, unavailable: {}, wishes: {} };
+    if (!state.months[key]) state.months[key] = {};
     const md = state.months[key];
-    for (const f of ['assignments', 'locks', 'unavailable', 'wishes']) if (!md[f]) md[f] = {};
+    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'leave', 'compOff']) if (!md[f]) md[f] = {};
     return md;
   }
   function peekMonth(key) { return state.months[key] || null; }
-  function staffName(id) { const p = state.staff.find((x) => x.id === id); return p ? p.name : '（削除済み）'; }
+  function staffById(id) { return state.staff.find((x) => x.id === id); }
+  function staffName(id) { const p = staffById(id); return p ? p.name : '（削除済み）'; }
   function uid() { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  function allTags() { return [...new Set(state.staff.flatMap((p) => p.tags || []))].sort(); }
+  const H_NAMES = { staffName };
+  function mdLabel(date) { return Number(date.slice(5, 7)) + '/' + Number(date.slice(8)); }
 
-  // ---------------- 割当ロジックへの入力 ----------------
+  // ---------------- 割当エンジンへの入力 ----------------
   function priorCounts() {
     const scope = state.settings.cumulativeScope;
     const out = {};
@@ -80,36 +93,49 @@
     return out;
   }
 
-  function externalAssignments() {
-    // 前月末・翌月初の勤務（勤務間隔のチェックと「詰めすぎ」判定に使う）
-    const windowDays = (Number(state.settings.restDays) || 0) + 7;
-    const firstDay = S.toDayNum(S.ymd(ui.y, ui.m, 1));
-    const lastDay = S.toDayNum(S.ymd(ui.y, ui.m, S.daysInMonth(ui.y, ui.m)));
-    const out = [];
+  /** 前月・翌月の当直、休、代休（勤務間隔・連続勤務の月またぎ判定に使う） */
+  function adjacentData() {
+    const external = [], leave = {}, compOff = {};
     for (const delta of [-1, 1]) {
       const o = S.addMonths(ui.y, ui.m, delta);
       const md = peekMonth(S.ymKey(o.y, o.m));
       if (!md) continue;
       for (const [key, id] of Object.entries(md.assignments || {})) {
         const [date, type] = key.split('|');
-        const dn = S.toDayNum(date);
-        if ((delta < 0 && firstDay - dn <= windowDays) || (delta > 0 && dn - lastDay <= windowDays)) out.push({ date, type, staffId: id });
+        external.push({ date, type, staffId: id });
       }
+      for (const [id, dates] of Object.entries(md.leave || {})) (leave[id] = leave[id] || []).push(...dates);
+      for (const [id, list] of Object.entries(md.compOff || {})) (compOff[id] = compOff[id] || []).push(...list.map((c) => ({ date: c.date, auto: false })));
     }
-    return out;
+    return { external, leave, compOff };
   }
 
   function buildInput() {
     const md = monthData();
+    const adj = adjacentData();
+    const leave = {}, compOff = {};
+    for (const p of state.staff) {
+      leave[p.id] = (md.leave[p.id] || []).concat(adj.leave[p.id] || []);
+      compOff[p.id] = (md.compOff[p.id] || []).concat(adj.compOff[p.id] || []);
+    }
     return {
-      year: ui.y, month: ui.m, staff: state.staff, settings: state.settings,
+      year: ui.y, month: ui.m, staff: state.staff, settings: state.settings, rules: state.rules,
       unavailable: md.unavailable, wishes: md.wishes, assignments: md.assignments, locks: md.locks,
-      external: externalAssignments(), priorCounts: priorCounts(),
+      leave, compOff, external: adj.external, priorCounts: priorCounts(),
     };
+  }
+
+  /** 当直・休などを手で変えたあと、自動の代休を入れ直す */
+  function refreshCompOff() {
+    const md = monthData();
+    const r = S.recomputeCompOffs(buildInput());
+    md.compOff = r.compOff;
+    md.compOffNotes = r.compOffNotes;
   }
 
   // ---------------- 共通UI ----------------
   const $view = document.getElementById('view');
+  const $dialog = document.getElementById('rule-dialog');
   function esc(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
@@ -119,7 +145,7 @@
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
   }
   function showStorageWarning() { document.getElementById('storage-warning').hidden = storageOk; }
   function download(filename, text, mime) {
@@ -131,18 +157,35 @@
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
   }
+  function readJsonFile(file, onLoad) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try { onLoad(JSON.parse(reader.result)); }
+      catch (err) { alert('読み込めませんでした: ' + err.message); }
+    };
+    reader.readAsText(file);
+  }
   function dayClass(day) {
     if (day.national || day.custom || day.dow === 0) return 'is-sun';
     if (day.dow === 6) return 'is-sat';
     return '';
   }
   function enabledTypes() { return TYPES.filter((t) => state.settings.enabledTypes[t.id]); }
+  function compOffOnDate(md, date) {
+    const out = [];
+    for (const [id, list] of Object.entries(md.compOff)) {
+      const c = list.find((x) => x.date === date);
+      if (c) out.push({ id, auto: c.auto });
+    }
+    return out;
+  }
+  function hasCompOffRule() { return state.rules.some((r) => r.enabled !== false && r.type === 'consecutiveWork'); }
 
   function render() {
     document.getElementById('month-label').textContent = ui.y + '年' + ui.m + '月';
     document.querySelectorAll('.tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab)));
     showStorageWarning();
-    const fn = { roster: renderRoster, requests: renderRequests, staff: renderStaff, settings: renderSettings, data: renderData }[ui.tab];
+    const fn = { roster: renderRoster, requests: renderRequests, rules: renderRules, staff: renderStaff, settings: renderSettings, data: renderData }[ui.tab];
     $view.innerHTML = fn();
   }
 
@@ -161,29 +204,33 @@
     const types = enabledTypes();
     const result = S.validate(input);
     const issuesByKey = {};
-    for (const i of result.issues) (issuesByKey[i.key] = issuesByKey[i.key] || []).push(i);
+    for (const i of result.issues) if (i.key) (issuesByKey[i.key] = issuesByKey[i.key] || []).push(i);
 
     const errors = result.issues.filter((i) => i.level === 'error');
-    const unfilled = result.issues.filter((i) => i.message === '未割当');
+    const softs = result.issues.filter((i) => i.level === 'soft');
+    const unfilled = result.issues.filter((i) => i.level === 'warn');
+    const showCompOff = hasCompOffRule() || Object.keys(md.compOff).length > 0;
 
     let html = '<section class="toolbar">' +
       '<button type="button" class="btn primary" data-action="generate"' + (ui.busy ? ' disabled' : '') + '>' + (ui.busy ? '作成中…' : '自動作成') + '</button>' +
       '<button type="button" class="btn" data-action="clear-unlocked">ロック以外をクリア</button>' +
       '<button type="button" class="btn" data-action="lock-all">すべてロック</button>' +
       '<button type="button" class="btn" data-action="unlock-all">ロック解除</button>' +
+      (showCompOff ? '<button type="button" class="btn" data-action="recompute-compoff">代休を入れ直す</button>' : '') +
       '<span class="spacer"></span>' +
       '<button type="button" class="btn" data-action="export-csv">CSV出力</button>' +
       '<button type="button" class="btn" data-action="print">印刷</button>' +
       '</section>' +
-      '<p class="hint">「自動作成」はロック（🔒）した枠を残して、残りを割り当て直します。手で変更した枠は自動でロックされます。</p>';
+      '<p class="hint">「自動作成」はロック（🔒）した枠を残して割り当て直し、連続勤務が上限を超える人には代休を入れます。手で変更した枠は自動でロックされ、代休も入れ直されます。</p>';
 
     html += '<div class="status-row">' +
-      statusChip(errors.length === 0 ? 'ok' : 'error', errors.length === 0 ? '必須ルール違反なし' : '必須ルール違反 ' + errors.length + '件') +
+      statusChip(errors.length === 0 ? 'ok' : 'error', errors.length === 0 ? '必須の条件の違反なし' : '必須の条件の違反 ' + errors.length + '件') +
       statusChip(unfilled.length === 0 ? 'ok' : 'warn', unfilled.length === 0 ? '全枠割当済み' : '未割当 ' + unfilled.length + '枠') +
+      statusChip(softs.length === 0 ? 'ok' : 'soft', softs.length === 0 ? '努力目標もすべて達成' : '努力目標の未達 ' + softs.length + '件') +
       '</div>';
 
-    html += '<div class="layout-2col"><div class="table-wrap roster-wrap"><table class="roster"><thead><tr><th>日付</th><th>曜</th><th>区分</th>' +
-      types.map((t) => '<th>' + esc(t.label) + '</th>').join('') + '</tr></thead><tbody>';
+    html += '<div class="layout-2col"><div class="table-wrap roster-wrap"><table class="roster' + (showCompOff ? ' with-compoff' : '') + '"><thead><tr><th>日付</th><th>曜</th><th>区分</th>' +
+      types.map((t) => '<th>' + esc(t.label) + '</th>').join('') + (showCompOff ? '<th class="col-compoff">代休</th>' : '') + '</tr></thead><tbody>';
 
     for (const day of days) {
       const dayTypes = S.typesForDay(day, state.settings);
@@ -196,11 +243,15 @@
         const key = day.date + '|' + t.id;
         html += rosterCell(key, md, issuesByKey[key] || [], input);
       }
+      if (showCompOff) {
+        html += '<td class="compoff-cell">' + compOffOnDate(md, day.date).map((c) =>
+          '<span class="tag-off' + (c.auto ? ' auto' : '') + '" title="' + (c.auto ? '自動で入れた代休' : '手動で入れた代休') + '">' + esc(staffName(c.id)) + '</span>').join('') + '</td>';
+      }
       html += '</tr>';
     }
     html += '</tbody></table></div>';
 
-    html += '<aside class="side">' + renderStats(result.counts, input.priorCounts) + renderIssues(result.issues) + '</aside></div>';
+    html += '<aside class="side">' + renderStats(result.counts, input.priorCounts, showCompOff) + renderIssues(result.issues, md) + '</aside></div>';
     return html;
   }
 
@@ -210,22 +261,23 @@
     const current = md.assignments[key] || '';
     const locked = !!md.locks[key];
     const reasons = S.candidateReasons(input, key);
-    const ok = [], ng = [];
+    const ok = [], soft = [], ng = [];
     for (const p of state.staff) {
-      const r = reasons[p.id] || [];
-      (r.length ? ng : ok).push({ p, r });
+      const r = reasons[p.id] || { hard: [], soft: [] };
+      if (r.hard.length) ng.push({ p, r: r.hard }); else if (r.soft.length) soft.push({ p, r: r.soft }); else ok.push({ p });
     }
     const wish = (id) => ((md.wishes[id] || []).includes(key.split('|')[0]) ? ' ★希望' : '');
+    const opt = (p, prefix, suffix) => '<option value="' + esc(p.id) + '"' + (p.id === current ? ' selected' : '') + '>' + prefix + esc(p.name) + suffix + '</option>';
     let opts = '<option value="">— 未割当 —</option>';
-    if (ok.length) opts += '<optgroup label="割当可能">' + ok.map(({ p }) =>
-      '<option value="' + esc(p.id) + '"' + (p.id === current ? ' selected' : '') + '>' + esc(p.name) + wish(p.id) + '</option>').join('') + '</optgroup>';
-    if (ng.length) opts += '<optgroup label="条件外">' + ng.map(({ p, r }) =>
-      '<option value="' + esc(p.id) + '"' + (p.id === current ? ' selected' : '') + '>⚠ ' + esc(p.name) + '（' + esc(r[0]) + '）</option>').join('') + '</optgroup>';
-    if (current && !state.staff.some((p) => p.id === current)) opts += '<option value="' + esc(current) + '" selected>（削除済み）</option>';
+    if (ok.length) opts += '<optgroup label="割当可能">' + ok.map(({ p }) => opt(p, '', wish(p.id))).join('') + '</optgroup>';
+    if (soft.length) opts += '<optgroup label="努力目標に反する">' + soft.map(({ p, r }) => opt(p, '△ ', '（' + esc(r[0]) + '）')).join('') + '</optgroup>';
+    if (ng.length) opts += '<optgroup label="必須の条件に反する">' + ng.map(({ p, r }) => opt(p, '⚠ ', '（' + esc(r[0]) + '）')).join('') + '</optgroup>';
+    if (current && !staffById(current)) opts += '<option value="' + esc(current) + '" selected>（削除済み）</option>';
 
     const err = issues.filter((i) => i.level === 'error');
-    const cls = err.length ? 'has-error' : (!current ? 'is-empty' : '');
-    const title = issues.map((i) => i.message).join(' / ');
+    const sft = issues.filter((i) => i.level === 'soft');
+    const cls = err.length ? 'has-error' : sft.length ? 'has-soft' : (!current ? 'is-empty' : '');
+    const title = issues.map((i) => (i.ruleName && i.ruleName !== '基本' ? '［' + i.ruleName + '］' : '') + i.message).join(' / ');
     return '<td class="cell ' + cls + '"' + (title ? ' title="' + esc(title) + '"' : '') + '><div class="cell-inner">' +
       '<select data-slot="' + esc(key) + '" aria-label="' + esc(key) + '">' + opts + '</select>' +
       '<button type="button" class="lock' + (locked ? ' on' : '') + '" data-action="toggle-lock" data-slot="' + esc(key) + '" title="' +
@@ -233,13 +285,13 @@
       '</div></td>';
   }
 
-  function renderStats(counts, prior) {
+  function renderStats(counts, prior, showCompOff) {
     const types = enabledTypes();
     const cum = state.settings.cumulativeScope !== 'none';
     const scopeLabel = { fiscalYear: '年度累計', calendarYear: '年累計' }[state.settings.cumulativeScope];
     const rows = state.staff.filter((p) => p.active || (counts[p.id] && counts[p.id].total > 0));
     let html = '<h2>回数の集計</h2>' + (cum ? '<p class="hint">カッコ内は今月を含む' + scopeLabel + '</p>' : '') +
-      '<table class="stats"><thead><tr><th>職員</th>' + types.map((t) => '<th>' + esc(t.label.replace('休日', '休')) + '</th>').join('') + '<th>計</th></tr></thead><tbody>';
+      '<table class="stats"><thead><tr><th>職員</th>' + types.map((t) => '<th>' + esc(t.label.replace('休日', '休')) + '</th>').join('') + '<th>計</th>' + (showCompOff ? '<th>代休</th>' : '') + '</tr></thead><tbody>';
     for (const p of rows) {
       const c = counts[p.id] || {};
       const pr = prior[p.id] || {};
@@ -250,27 +302,33 @@
         total += v; totalCum += vc;
         html += '<td>' + (p.types[t.id] ? v + (cum ? ' <small>(' + vc + ')</small>' : '') : '<span class="muted">—</span>') + '</td>';
       }
-      html += '<td><b>' + total + '</b>' + (cum ? ' <small>(' + totalCum + ')</small>' : '') + '</td></tr>';
+      html += '<td><b>' + total + '</b>' + (cum ? ' <small>(' + totalCum + ')</small>' : '') + '</td>' + (showCompOff ? '<td>' + (c.compOff || 0) + '</td>' : '') + '</tr>';
     }
     return html + '</tbody></table>';
   }
 
-  function renderIssues(issues) {
+  function issueLine(i) {
+    let where = '';
+    if (i.key) { const [date, type] = i.key.split('|'); where = '<b>' + mdLabel(date) + ' ' + esc(TYPE_LABEL[type]) + '</b> ' + (i.staffId ? esc(staffName(i.staffId)) + '：' : ''); }
+    else if (i.staffId && !i.message.includes(staffName(i.staffId))) where = '<b>' + esc(staffName(i.staffId)) + '</b> ';
+    return '<li>' + where + esc(i.message) + (i.ruleName && i.ruleName !== '基本' ? ' <span class="rule-ref">［' + esc(i.ruleName) + '］</span>' : '') + '</li>';
+  }
+
+  function renderIssues(issues, md) {
     const errors = issues.filter((i) => i.level === 'error');
+    const softs = issues.filter((i) => i.level === 'soft');
     let html = '<h2>チェック結果</h2>';
-    if (errors.length === 0) html += '<p class="ok-text">必須ルールの違反はありません。</p>';
-    else html += '<ul class="issues">' + errors.map((i) => {
-      const [date, type] = i.key.split('|');
-      return '<li><b>' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8)) + ' ' + esc(TYPE_LABEL[type]) + '</b> ' +
-        esc(staffName(i.staffId)) + '：' + esc(i.message) + '</li>';
-    }).join('') + '</ul>';
-    const lastUnfilled = monthData().lastUnfilled || [];
+    html += errors.length === 0 ? '<p class="ok-text">必須の条件の違反はありません。</p>' : '<ul class="issues">' + errors.map(issueLine).join('') + '</ul>';
+    if (softs.length) html += '<details class="soft-list"><summary>努力目標の未達（' + softs.length + '件）</summary><ul class="issues soft">' + softs.map(issueLine).join('') + '</ul></details>';
+    const lastUnfilled = md.lastUnfilled || [];
     if (lastUnfilled.length) {
       html += '<h3>自動作成で埋まらなかった枠</h3><ul class="issues warn">' + lastUnfilled.map((u) => {
         const [date, type] = u.key.split('|');
-        return '<li><b>' + Number(date.slice(5, 7)) + '/' + Number(date.slice(8)) + ' ' + esc(TYPE_LABEL[type]) + '</b> ' + esc(u.reason) + '</li>';
+        return '<li><b>' + mdLabel(date) + ' ' + esc(TYPE_LABEL[type]) + '</b> ' + esc(u.reason) + '</li>';
       }).join('') + '</ul>';
     }
+    const notes = md.compOffNotes || [];
+    if (notes.length) html += '<h3>代休を入れられなかった連続勤務</h3><ul class="issues warn">' + notes.map((n) => '<li>' + esc(n.message) + '</li>').join('') + '</ul>';
     return html;
   }
 
@@ -283,9 +341,14 @@
         const md = monthData();
         const r = S.generate(buildInput());
         md.assignments = r.assignments;
+        md.compOff = r.compOff;
+        md.compOffNotes = r.compOffNotes;
         md.lastUnfilled = r.unfilled;
         save();
-        toast(r.unfilled.length ? '作成しました（未割当 ' + r.unfilled.length + '枠）' : '作成しました');
+        const nOff = Object.values(r.compOff).reduce((a, l) => a + l.filter((c) => c.auto).length, 0);
+        toast('作成しました' + (r.unfilled.length ? '（未割当 ' + r.unfilled.length + '枠）' : '') + (nOff ? '。代休 ' + nOff + '日を自動で入れました' : ''));
+      } catch (e) {
+        alert('自動作成でエラーが起きました: ' + e.message);
       } finally {
         ui.busy = false;
         render();
@@ -293,74 +356,314 @@
     }, 30);
   }
 
-  function rosterCsv() {
+  function rosterRows() {
     const md = monthData();
     const types = enabledTypes();
-    const rows = [['日付', '曜日', '区分'].concat(types.map((t) => t.label))];
+    const showCompOff = hasCompOffRule() || Object.keys(md.compOff).length > 0;
+    const head = ['日付', '曜日', '区分'].concat(types.map((t) => t.label), showCompOff ? ['代休'] : []);
+    const rows = [];
     for (const day of S.buildDays(ui.y, ui.m, state.settings)) {
       const dayTypes = S.typesForDay(day, state.settings);
-      rows.push([day.date, day.dowLabel, day.national || day.custom || (day.isHoliday ? '休日' : '平日')]
-        .concat(types.map((t) => (dayTypes.includes(t.id) ? (md.assignments[day.date + '|' + t.id] ? staffName(md.assignments[day.date + '|' + t.id]) : '') : '-'))));
+      rows.push({
+        day,
+        cells: [day.date, day.dowLabel, day.national || day.custom || (day.isHoliday ? '休日' : '平日')]
+          .concat(types.map((t) => (dayTypes.includes(t.id) ? (md.assignments[day.date + '|' + t.id] ? staffName(md.assignments[day.date + '|' + t.id]) : '') : '-')),
+            showCompOff ? [compOffOnDate(md, day.date).map((c) => staffName(c.id)).join('・')] : []),
+      });
     }
+    return { head, rows };
+  }
+
+  function rosterCsv() {
+    const { head, rows } = rosterRows();
     const cell = (v) => (/[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
-    return '﻿' + rows.map((r) => r.map((v) => cell(String(v))).join(',')).join('\r\n') + '\r\n';
+    return '﻿' + [head].concat(rows.map((r) => r.cells)).map((r) => r.map((v) => cell(String(v))).join(',')).join('\r\n') + '\r\n';
   }
 
   function printRoster() {
-    const md = monthData();
-    const types = enabledTypes();
+    const { head, rows } = rosterRows();
     const counts = S.validate(buildInput()).counts;
-    let html = '<h1>' + ui.y + '年' + ui.m + '月 当直表</h1><table class="print-table"><thead><tr><th>日</th><th>曜</th><th>区分</th>' +
-      types.map((t) => '<th>' + esc(t.label) + '</th>').join('') + '</tr></thead><tbody>';
-    for (const day of S.buildDays(ui.y, ui.m, state.settings)) {
-      const dayTypes = S.typesForDay(day, state.settings);
-      html += '<tr class="' + dayClass(day) + '"><td>' + Number(day.date.slice(8)) + '</td><td>' + day.dowLabel + '</td><td>' +
-        esc(day.national || day.custom || '') + '</td>' + types.map((t) => {
-        const id = md.assignments[day.date + '|' + t.id];
-        return '<td>' + (dayTypes.includes(t.id) ? esc(id ? staffName(id) : '') : '—') + '</td>';
-      }).join('') + '</tr>';
-    }
+    const types = enabledTypes();
+    let html = '<h1>' + ui.y + '年' + ui.m + '月 当直表</h1><table class="print-table"><thead><tr>' + head.map((h, i) => '<th>' + esc(i === 0 ? '日' : h) + '</th>').join('') + '</tr></thead><tbody>';
+    for (const r of rows) html += '<tr class="' + dayClass(r.day) + '">' + r.cells.map((c, i) => '<td>' + esc(i === 0 ? String(Number(c.slice(8))) : i === 2 && c === '平日' ? '' : c) + '</td>').join('') + '</tr>';
     html += '</tbody></table><h2>回数</h2><table class="print-table small"><tbody>' + state.staff.filter((p) => p.active).map((p) =>
       '<tr><td>' + esc(p.name) + '</td>' + types.map((t) => '<td>' + esc(t.label) + ' ' + ((counts[p.id] || {})[t.id] || 0) + '</td>').join('') +
-      '<td>計 ' + ((counts[p.id] || {}).total || 0) + '</td></tr>').join('') + '</tbody></table>';
+      '<td>計 ' + ((counts[p.id] || {}).total || 0) + '</td><td>代休 ' + ((counts[p.id] || {}).compOff || 0) + '</td></tr>').join('') + '</tbody></table>';
     document.getElementById('print-area').innerHTML = html;
     window.print();
   }
 
-  // ---------------- 不可日・希望日 ----------------
+  // ---------------- 不可日・希望日・休・代休 ----------------
+  const MARKS = {
+    ng: { label: '×', name: '不可日', desc: '当直・日直に入れない（通常の勤務はする）' },
+    leave: { label: '休', name: '休み', desc: '年休など。出勤せず、当直・日直にも入れない' },
+    wish: { label: '○', name: '希望日', desc: 'できるだけ当直・日直に入れる' },
+    off: { label: '代', name: '代休（手動）', desc: '手で決めた代休。自動作成でも動かさない' },
+  };
+  const CYCLE = ['', 'ng', 'leave', 'wish', 'off'];
+
+  function markOf(md, id, date) {
+    if ((md.unavailable[id] || []).includes(date)) return 'ng';
+    if ((md.leave[id] || []).includes(date)) return 'leave';
+    if ((md.wishes[id] || []).includes(date)) return 'wish';
+    const c = (md.compOff[id] || []).find((x) => x.date === date);
+    if (c) return c.auto ? 'autoOff' : 'off';
+    return '';
+  }
+
   function renderRequests() {
     if (state.staff.length === 0) return emptyStaffNotice();
     const md = monthData();
     const days = S.buildDays(ui.y, ui.m, state.settings);
     const people = state.staff.filter((p) => p.active);
-    let html = '<p class="hint">マスをクリックするたびに <b class="mark-ng">×</b> 不可日（必ず外す）→ <b class="mark-wish">○</b> 希望日（できるだけ入れる）→ 空欄 と切り替わります。</p>' +
+    let html = '<p class="hint">マスをクリックするたびに ' + CYCLE.slice(1).map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '（' + MARKS[k].desc + '）').join(' → ') +
+      ' → 空欄 と切り替わります。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休で、クリックすると手動の代休として固定されます。灰色の日は、その人がもともと出勤しない日です。</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>×</th><th>○</th></tr></thead><tbody>';
+      '<th>×</th><th>休</th><th>○</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
-      const ng = new Set(md.unavailable[p.id] || []);
-      const wish = new Set(md.wishes[p.id] || []);
+      const dows = p.workDows || DEFAULT_WORK_DOWS;
+      const cnt = { ng: 0, leave: 0, wish: 0, off: 0 };
       html += '<tr><th class="sticky">' + esc(p.name) + '</th>' + days.map((d) => {
-        const v = ng.has(d.date) ? 'ng' : wish.has(d.date) ? 'wish' : '';
-        return '<td class="req ' + dayClass(d) + ' ' + v + '"><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
-          esc(p.name + ' ' + d.date) + '">' + (v === 'ng' ? '×' : v === 'wish' ? '○' : '') + '</button></td>';
-      }).join('') + '<td class="num">' + ng.size + '</td><td class="num">' + wish.size + '</td></tr>';
+        const v = markOf(md, p.id, d.date);
+        if (v) cnt[v === 'autoOff' ? 'off' : v]++;
+        const nonWork = d.isHoliday || !dows.includes(d.dow);
+        const label = v === 'autoOff' ? '代' : v ? MARKS[v].label : '';
+        return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + '"><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
+          esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '')) + '">' + label + '</button></td>';
+      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.off + '</td></tr>';
     }
     return html + '</tbody></table></div>';
   }
 
+  function setMark(md, id, date, mark) {
+    const rm = (obj) => { obj[id] = (obj[id] || []).filter((d) => d !== date); };
+    rm(md.unavailable); rm(md.leave); rm(md.wishes);
+    md.compOff[id] = (md.compOff[id] || []).filter((c) => c.date !== date);
+    const add = (obj) => { obj[id] = (obj[id] || []).concat(date).sort(); };
+    if (mark === 'ng') add(md.unavailable);
+    if (mark === 'leave') add(md.leave);
+    if (mark === 'wish') add(md.wishes);
+    if (mark === 'off') md.compOff[id] = md.compOff[id].concat({ date, auto: false }).sort((a, b) => (a.date < b.date ? -1 : 1));
+    if (!md.compOff[id].length) delete md.compOff[id];
+  }
+
   function toggleRequest(id, date) {
     const md = monthData();
-    const ng = new Set(md.unavailable[id] || []);
-    const wish = new Set(md.wishes[id] || []);
-    if (ng.has(date)) { ng.delete(date); wish.add(date); }
-    else if (wish.has(date)) { wish.delete(date); }
-    else { ng.add(date); }
-    md.unavailable[id] = [...ng].sort();
-    md.wishes[id] = [...wish].sort();
+    const cur = markOf(md, id, date);
+    const nextMark = cur === 'autoOff' ? 'off' : CYCLE[(CYCLE.indexOf(cur) + 1) % CYCLE.length];
+    setMark(md, id, date, nextMark);
+    if (hasCompOffRule()) refreshCompOff();
     save();
     render();
   }
+
+  // ---------------- 条件 ----------------
+  function ruleGroup(def) { return def.target === 'compOff' || def.id === 'consecutiveWork' ? 'compOff' : 'duty'; }
+  const GROUPS = [
+    { id: 'duty', title: '当直・日直の条件', hint: '誰をどの枠に入れるかの条件です。' },
+    { id: 'compOff', title: '連続勤務と代休の条件', hint: '連続勤務の上限を超えたときに入れる代休の条件です。代休は「必須」の条件をすべて満たす日から選び、「努力目標」はなるべく満たします。' },
+  ];
+
+  function renderRules() {
+    const result = state.staff.length ? S.validate(buildInput()) : { issues: [] };
+    const byRule = {};
+    for (const i of result.issues) if (i.ruleId) byRule[i.ruleId] = (byRule[i.ruleId] || 0) + 1;
+    let html = '<section class="toolbar"><button type="button" class="btn primary" data-action="rule-new">＋ 条件を追加</button>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="btn" data-action="rules-export">条件を書き出す</button>' +
+      '<label class="btn">条件を読み込む<input type="file" id="import-rules" accept="application/json,.json" hidden></label>' +
+      '<button type="button" class="btn ghost" data-action="rules-reset">初期の条件に戻す</button></section>' +
+      '<p class="hint">条件は上から順に並べ替えられます（並び順は結果に影響しません）。<b>必須</b>は必ず守り、<b>努力目標</b>は「重み」が大きいものほど優先してなるべく守ります。' +
+      '職員の「担当する勤務」「月上限」「不可日・休」は基本の条件として常に守ります。</p>';
+    for (const g of GROUPS) {
+      const list = state.rules.map((r, idx) => ({ r, idx, def: R.get(r.type) })).filter((x) => x.def && ruleGroup(x.def) === g.id);
+      html += '<section class="rule-group"><h2>' + esc(g.title) + '</h2><p class="hint">' + esc(g.hint) + '</p>';
+      if (!list.length) html += '<p class="hint">まだありません。「＋ 条件を追加」から追加できます。</p>';
+      html += list.map(({ r, idx, def }) => ruleCard(r, idx, def, byRule[r.id] || 0)).join('');
+      html += '</section>';
+    }
+    const unknown = state.rules.filter((r) => !R.get(r.type));
+    if (unknown.length) html += '<p class="warn-text">この版では使えない条件が' + unknown.length + '件あります（新しい版で作られた条件の可能性があります）。</p>';
+    return html;
+  }
+
+  function ruleCard(r, idx, def, nIssues) {
+    const enabled = r.enabled !== false;
+    const levelBadge = r.level === 'hard' ? '<span class="badge hard">必須</span>' : '<span class="badge soft">努力目標・重み ' + esc(r.weight) + '</span>';
+    return '<article class="rule-card' + (enabled ? '' : ' disabled') + '">' +
+      '<label class="switch" title="この条件を使う"><input type="checkbox" data-action="rule-toggle" data-rule="' + esc(r.id) + '"' + (enabled ? ' checked' : '') + '><span></span></label>' +
+      '<div class="rule-body"><div class="rule-head">' + levelBadge + '<b>' + esc(R.ruleName(r)) + '</b>' +
+      (enabled && nIssues ? '<span class="badge issue">今月 ' + nIssues + '件</span>' : '') + '</div>' +
+      '<p class="rule-summary">' + esc(R.summarize(r, H_NAMES)) + '</p>' + (r.memo ? '<p class="rule-memo">' + esc(r.memo) + '</p>' : '') + '</div>' +
+      '<div class="rule-actions">' +
+      '<button type="button" class="btn small" data-action="rule-edit" data-rule="' + esc(r.id) + '">編集</button>' +
+      '<button type="button" class="btn small ghost" data-action="rule-dup" data-rule="' + esc(r.id) + '">複製</button>' +
+      '<button type="button" class="btn small ghost" data-action="rule-move" data-dir="-1" data-rule="' + esc(r.id) + '" aria-label="上へ"' + (idx === 0 ? ' disabled' : '') + '>↑</button>' +
+      '<button type="button" class="btn small ghost" data-action="rule-move" data-dir="1" data-rule="' + esc(r.id) + '" aria-label="下へ"' + (idx === state.rules.length - 1 ? ' disabled' : '') + '>↓</button>' +
+      '<button type="button" class="btn small danger" data-action="rule-delete" data-rule="' + esc(r.id) + '">削除</button>' +
+      '</div></article>';
+  }
+
+  // --- 条件の編集ダイアログ（入力欄は条件の種類の params から自動で作る） ---
+  let editing = null; // {rule, isNew}
+
+  function openCatalog() {
+    let html = '<form method="dialog" class="dlg"><header><h2>条件を追加</h2><button class="btn ghost" value="cancel" aria-label="閉じる">✕</button></header><div class="dlg-body">';
+    for (const g of GROUPS) {
+      html += '<h3>' + esc(g.title) + '</h3><div class="catalog">' + R.list().filter((d) => ruleGroup(d) === g.id).map((d) =>
+        '<button type="button" class="catalog-item" data-action="rule-pick" data-type="' + esc(d.id) + '"><b>' + esc(d.name) + '</b><span>' + esc(d.description) + '</span>' +
+        (d.example ? '<small>例：' + esc(d.example) + '</small>' : '') + '</button>').join('') + '</div>';
+    }
+    $dialog.innerHTML = html + '</div></form>';
+    if (!$dialog.open) $dialog.showModal();
+  }
+
+  function openEditor(rule, isNew) {
+    editing = { rule: JSON.parse(JSON.stringify(rule)), isNew };
+    const def = R.get(rule.type);
+    const p = R.fillParams(def, rule.params);
+    let html = '<form class="dlg" id="rule-form"><header><h2>' + esc(def.name) + '</h2><button type="button" class="btn ghost" data-action="dlg-close" aria-label="閉じる">✕</button></header><div class="dlg-body">' +
+      '<p class="hint">' + esc(def.description) + '</p>' +
+      '<div class="preview" id="rule-preview"></div>' +
+      '<div class="field-row"><label>名前（任意）<input type="text" name="__label" value="' + esc(rule.label || '') + '" placeholder="' + esc(def.name) + '"></label></div>';
+    if (def.levels.length > 1) {
+      html += '<fieldset class="field-row"><legend>守り方</legend>' +
+        '<label class="check-inline"><input type="radio" name="__level" value="hard"' + (rule.level === 'hard' ? ' checked' : '') + '> 必須（必ず守る）</label>' +
+        '<label class="check-inline"><input type="radio" name="__level" value="soft"' + (rule.level === 'soft' ? ' checked' : '') + '> 努力目標（なるべく守る）</label></fieldset>';
+    }
+    html += '<div class="field-row" id="weight-row"><label>重み <input type="number" name="__weight" min="0" max="100" step="0.5" value="' + esc(rule.weight) + '" class="num-input"></label>' +
+      '<span class="hint">努力目標どうしの優先度です。大きいほど優先します（目安: 1〜20）。' + (def.penaltyAlwaysWeighted ? 'この条件では、必須でも「代休をなるべく減らす」度合いとして使います。' : '') + '</span></div>';
+    html += def.params.map((pd) => paramField(pd, p[pd.key])).join('');
+    html += '<div class="field-row"><label>メモ<textarea name="__memo" rows="2" placeholder="この条件を設けた理由など">' + esc(rule.memo || '') + '</textarea></label></div>';
+    html += '</div><footer>' + (isNew ? '<button type="button" class="btn ghost" data-action="rule-back">← 種類を選び直す</button>' : '') +
+      '<span class="spacer"></span><button type="button" class="btn" data-action="dlg-close">キャンセル</button>' +
+      '<button type="submit" class="btn primary">' + (isNew ? '追加する' : '保存する') + '</button></footer></form>';
+    $dialog.innerHTML = html;
+    if (!$dialog.open) $dialog.showModal();
+    syncEditor();
+  }
+
+  function paramField(pd, value) {
+    const name = 'p_' + pd.key;
+    const help = pd.help ? '<span class="hint">' + esc(pd.help) + '</span>' : '';
+    const wrap = (inner) => '<div class="field-row" data-param="' + esc(pd.key) + '"><div class="field-label">' + esc(pd.label) + '</div>' + inner + help + '</div>';
+    switch (pd.type) {
+      case 'int': case 'number':
+        return wrap('<input type="number" class="num-input" name="' + name + '" min="' + (pd.min ?? '') + '" max="' + (pd.max ?? '') + '" step="' + (pd.type === 'int' ? 1 : 0.5) + '" value="' + esc(value) + '">');
+      case 'bool':
+        return '<div class="field-row" data-param="' + esc(pd.key) + '"><label class="check"><input type="checkbox" name="' + name + '"' + (value ? ' checked' : '') + '> ' + esc(pd.label) + '</label>' + help + '</div>';
+      case 'select':
+        return wrap('<select name="' + name + '">' + pd.options.map((o) => '<option value="' + esc(o.value) + '"' + (o.value === value ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>');
+      case 'types':
+        return wrap('<div class="chips">' + TYPES.map((t) => '<label class="check-inline"><input type="checkbox" name="' + name + '" value="' + t.id + '"' + ((value || []).includes(t.id) ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') + '</div>' +
+          '<span class="hint">何も選ばなければ、すべての勤務が対象です。</span>');
+      case 'days': {
+        const v = value || { kind: 'any', dows: [] };
+        return wrap('<select name="' + name + '__kind">' + [['any', 'すべての日'], ['weekday', '平日のみ'], ['holiday', '休日（土日祝・施設休日）のみ'], ['special', '祝日・施設休日のみ']]
+          .map(([k, l]) => '<option value="' + k + '"' + (v.kind === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
+          '<div class="chips">' + [1, 2, 3, 4, 5, 6, 0].map((d) => '<label class="check-inline"><input type="checkbox" name="' + name + '__dows" value="' + d + '"' + ((v.dows || []).includes(d) ? ' checked' : '') + '> ' + DOW[d] + '</label>').join('') + '</div>' +
+          '<span class="hint">曜日を選ぶと、その曜日だけが対象です（選ばなければ全曜日）。</span>');
+      }
+      case 'dates':
+        return wrap('<textarea name="' + name + '" rows="3" placeholder="2027-01-15&#10;12-29">' + esc((value || []).join('\n')) + '</textarea>');
+      case 'staff': {
+        const v = value || { mode: 'all', tags: [], ids: [] };
+        const tags = allTags();
+        return wrap('<select name="' + name + '__mode">' + [['all', '全員'], ['tags', 'タグを持つ職員'], ['notTags', 'タグを持たない職員'], ['staff', '職員を個別に選ぶ']]
+          .map(([k, l]) => '<option value="' + k + '"' + (v.mode === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
+          '<div class="chips sel-tags">' + (tags.length ? tags.map((t) => '<label class="check-inline"><input type="checkbox" name="' + name + '__tags" value="' + esc(t) + '"' + ((v.tags || []).includes(t) ? ' checked' : '') + '> ' + esc(t) + '</label>').join('')
+            : '<span class="hint">タグがまだありません。「職員」タブで職員にタグ（例: 新人、経験者）を付けると選べます。</span>') + '</div>' +
+          '<div class="chips sel-staff">' + state.staff.map((s) => '<label class="check-inline"><input type="checkbox" name="' + name + '__ids" value="' + esc(s.id) + '"' + ((v.ids || []).includes(s.id) ? ' checked' : '') + '> ' + esc(s.name) + '</label>').join('') + '</div>');
+      }
+      default:
+        return '';
+    }
+  }
+
+  function readEditor() {
+    const form = document.getElementById('rule-form');
+    const def = R.get(editing.rule.type);
+    const fd = new FormData(form);
+    const rule = Object.assign({}, editing.rule);
+    rule.label = String(fd.get('__label') || '').trim();
+    rule.memo = String(fd.get('__memo') || '').trim();
+    if (fd.get('__level')) rule.level = fd.get('__level');
+    rule.weight = Math.max(0, Number(fd.get('__weight')) || 0);
+    const params = {};
+    for (const pd of def.params) {
+      const name = 'p_' + pd.key;
+      switch (pd.type) {
+        case 'int': {
+          let n = Math.round(Number(fd.get(name)));
+          if (!Number.isFinite(n)) n = pd.default ?? pd.min ?? 0;
+          if (pd.min !== undefined) n = Math.max(pd.min, n);
+          if (pd.max !== undefined) n = Math.min(pd.max, n);
+          params[pd.key] = n;
+          break;
+        }
+        case 'number': params[pd.key] = Number(fd.get(name)) || 0; break;
+        case 'bool': params[pd.key] = fd.get(name) === 'on'; break;
+        case 'select': params[pd.key] = fd.get(name); break;
+        case 'types': params[pd.key] = fd.getAll(name); break;
+        case 'days': params[pd.key] = { kind: fd.get(name + '__kind') || 'any', dows: fd.getAll(name + '__dows').map(Number) }; break;
+        case 'dates': params[pd.key] = String(fd.get(name) || '').split(/[\s,、]+/).map((s) => s.trim()).filter((s) => /^(\d{4}-)?\d{2}-\d{2}$/.test(s)); break;
+        case 'staff': params[pd.key] = { mode: fd.get(name + '__mode') || 'all', tags: fd.getAll(name + '__tags'), ids: fd.getAll(name + '__ids') }; break;
+        default: break;
+      }
+    }
+    rule.params = params;
+    return rule;
+  }
+
+  function syncEditor() {
+    const form = document.getElementById('rule-form');
+    if (!form || !editing) return;
+    const rule = readEditor();
+    const def = R.get(rule.type);
+    document.getElementById('rule-preview').textContent = R.summarize(rule, H_NAMES);
+    document.getElementById('weight-row').hidden = !(rule.level === 'soft' || def.penaltyAlwaysWeighted);
+    form.querySelectorAll('[data-param]').forEach((row) => {
+      const mode = row.querySelector('select[name$="__mode"]');
+      if (mode) {
+        row.querySelector('.sel-tags').hidden = !(mode.value === 'tags' || mode.value === 'notTags');
+        row.querySelector('.sel-staff').hidden = mode.value !== 'staff';
+      }
+    });
+    const days = form.querySelector('[data-param="days"]');
+    if (days && rule.params.period) days.hidden = rule.params.period !== 'days';
+  }
+
+  function saveEditor() {
+    const rule = readEditor();
+    if (editing.isNew) state.rules.push(rule);
+    else state.rules = state.rules.map((r) => (r.id === rule.id ? rule : r));
+    afterRulesChanged();
+    $dialog.close();
+    toast(editing.isNew ? '条件を追加しました' : '条件を保存しました');
+    editing = null;
+    render();
+  }
+
+  function afterRulesChanged() {
+    if (state.staff.length && Object.keys(monthData().assignments).length) refreshCompOff();
+    save();
+  }
+
+  $dialog.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-action]');
+    if (!b) return;
+    if (b.dataset.action === 'rule-pick') openEditor(R.createRule(b.dataset.type), true);
+    if (b.dataset.action === 'rule-back') openCatalog();
+    if (b.dataset.action === 'dlg-close') { editing = null; $dialog.close(); }
+  });
+  $dialog.addEventListener('input', syncEditor);
+  $dialog.addEventListener('change', syncEditor);
+  $dialog.addEventListener('submit', (e) => {
+    if (e.target.id !== 'rule-form') return;
+    e.preventDefault();
+    saveEditor();
+  });
 
   // ---------------- 職員 ----------------
   function renderStaff() {
@@ -368,15 +671,19 @@
       '<textarea id="new-staff" rows="3" placeholder="例）\n山田 太郎\n佐藤 花子"></textarea>' +
       '<div><button type="button" class="btn primary" data-action="add-staff">追加</button></div></section>';
     if (state.staff.length === 0) return html + '<p class="hint">登録済みの職員はいません。</p>';
-    html += '<section class="card"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
-      '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。休止中の職員は自動作成の対象外です。</p>' +
+    html += '<section class="card wide"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
+      '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 新人、細胞診）。' +
+      '<b>出勤曜日</b>は連続勤務の計算に使います（祝日・施設休日は自動で休みになります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
-      '<th>月上限</th><th>在籍</th><th></th></tr></thead><tbody>';
+      '<th>月上限</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
     state.staff.forEach((p, idx) => {
+      const dows = p.workDows || DEFAULT_WORK_DOWS;
       html += '<tr' + (p.active ? '' : ' class="inactive"') + '>' +
         '<td><input type="text" value="' + esc(p.name) + '" data-field="name" data-staff="' + esc(p.id) + '" aria-label="名前"></td>' +
         TYPES.map((t) => '<td class="center"><input type="checkbox" data-field="type" data-type="' + t.id + '" data-staff="' + esc(p.id) + '"' + (p.types[t.id] ? ' checked' : '') + ' aria-label="' + esc(t.label) + '"></td>').join('') +
         '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.maxPerMonth ?? '') + '" data-field="max" data-staff="' + esc(p.id) + '" aria-label="月上限"></td>' +
+        '<td><input type="text" class="tags-input" value="' + esc((p.tags || []).join('、')) + '" data-field="tags" data-staff="' + esc(p.id) + '" placeholder="新人、細胞診" aria-label="タグ"></td>' +
+        '<td class="nowrap dows">' + [1, 2, 3, 4, 5, 6, 0].map((d) => '<label title="' + DOW[d] + '曜"><input type="checkbox" data-field="dow" data-dow="' + d + '" data-staff="' + esc(p.id) + '"' + (dows.includes(d) ? ' checked' : '') + '>' + DOW[d] + '</label>').join('') + '</td>' +
         '<td class="center"><input type="checkbox" data-field="active" data-staff="' + esc(p.id) + '"' + (p.active ? ' checked' : '') + ' aria-label="在籍"></td>' +
         '<td class="nowrap"><button type="button" class="btn small ghost" data-action="move-staff" data-dir="-1" data-staff="' + esc(p.id) + '"' + (idx === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
         '<button type="button" class="btn small ghost" data-action="move-staff" data-dir="1" data-staff="' + esc(p.id) + '"' + (idx === state.staff.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
@@ -387,31 +694,27 @@
 
   function addStaff(names) {
     const list = names.map((s) => s.trim()).filter(Boolean);
-    for (const name of list) state.staff.push({ id: uid(), name, active: true, maxPerMonth: null, types: { weekdayNight: true, holidayDay: true, holidayNight: true } });
+    for (const name of list) state.staff.push({ id: uid(), name, active: true, maxPerMonth: null, types: { weekdayNight: true, holidayDay: true, holidayNight: true }, tags: [], workDows: DEFAULT_WORK_DOWS.slice() });
     save();
     return list.length;
   }
 
-  // ---------------- ルール設定 ----------------
+  // ---------------- 基本設定 ----------------
   function renderSettings() {
     const s = state.settings;
     const customText = (s.customHolidays || []).map((h) => h.date + (h.name ? ' ' + h.name : '')).join('\n');
     const hol = H.listHolidays(ui.y);
     let html = '<section class="card"><h2>勤務区分</h2>' +
       TYPES.map((t) => '<label class="check"><input type="checkbox" data-setting="type" data-type="' + t.id + '"' + (s.enabledTypes[t.id] ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') +
-      '<label class="check"><input type="checkbox" data-setting="saturdayAsHoliday"' + (s.saturdayAsHoliday ? ' checked' : '') + '> 土曜日を休日として扱う（休日日直・休日当直の枠を作る）</label></section>';
+      '<label class="check"><input type="checkbox" data-setting="saturdayAsHoliday"' + (s.saturdayAsHoliday ? ' checked' : '') + '> 土曜日を休日として扱う（休日日直・休日当直の枠を作り、通常の出勤日にしない）</label>' +
+      '<p class="hint">勤務間隔・連続勤務・回数の上限などは「条件」タブで設定します。</p></section>';
 
-    html += '<section class="card"><h2>勤務間隔</h2>' +
-      '<label class="field">勤務の前後 <input type="number" min="0" max="14" class="num-input" data-setting="restDays" value="' + Number(s.restDays) + '"> 日以内に、同じ人の別の勤務を入れない</label>' +
-      '<p class="hint">例: 1 = 当直明けの翌日には入れない（中1日以上あける）。2 = 前後2日は入れない。0 = 制限なし。前月・翌月に保存済みの当直表があれば月またぎもチェックします。</p>' +
-      '<label class="check"><input type="checkbox" data-setting="allowSameDayDayNight"' + (s.allowSameDayDayNight ? ' checked' : '') + '> 同じ日の「休日日直＋休日当直」を同じ人が続けて担当してよい</label></section>';
-
-    html += '<section class="card"><h2>回数の均等化</h2>' +
+    html += '<section class="card"><h2>回数の均等化で使う累計</h2>' +
       ['none:今月だけで均等にする', 'fiscalYear:年度（4月〜翌3月）の累計で均等にする', 'calendarYear:暦年（1月〜12月）の累計で均等にする'].map((o) => {
         const [v, l] = o.split(':');
         return '<label class="check"><input type="radio" name="cum" data-setting="cumulativeScope" value="' + v + '"' + (s.cumulativeScope === v ? ' checked' : '') + '> ' + l + '</label>';
       }).join('') +
-      '<p class="hint">累計を使うと、前の月に少なかった人へ多めに割り当てます。年度途中で加わった職員は累計が少ないため、多めに割り当てられる点に注意してください（その場合は「今月だけ」に切り替えるか、手動で調整してください）。</p></section>';
+      '<p class="hint">累計を使うと、前の月に少なかった人へ多めに割り当てます（「条件」タブの「回数の均等化」に反映されます）。年度途中で加わった職員は累計が少ないため、多めに割り当てられる点に注意してください。</p></section>';
 
     html += '<section class="card"><h2>施設独自の休日</h2>' +
       '<p class="hint">年末年始など、祝日以外で休日扱いにしたい日を1行ずつ入力します。<code>12-29 年末年始</code>（毎年）または <code>2027-01-04 施設休日</code>（その年のみ）の形式です。</p>' +
@@ -420,7 +723,7 @@
       '<button type="button" class="btn" data-action="preset-newyear">年末年始（12/29〜1/3）を入れる</button></div></section>';
 
     html += '<section class="card"><h2>' + ui.y + '年の祝日（自動計算）</h2>' +
-      (hol.length ? '<ul class="holiday-list">' + hol.map((h) => '<li><span>' + Number(h.date.slice(5, 7)) + '/' + Number(h.date.slice(8)) + '（' + S.DOW_JA[new Date(h.date + 'T00:00:00Z').getUTCDay()] + '）</span> ' + esc(h.name) + '</li>').join('') + '</ul>'
+      (hol.length ? '<ul class="holiday-list">' + hol.map((h) => '<li><span>' + mdLabel(h.date) + '（' + DOW[new Date(h.date + 'T00:00:00Z').getUTCDay()] + '）</span> ' + esc(h.name) + '</li>').join('') + '</ul>'
         : '<p class="warn-text">この年は祝日の自動計算の対象外です（対応: ' + H.MIN_YEAR + '〜' + H.MAX_YEAR + '年）。施設独自の休日で登録してください。</p>') +
       '<p class="hint">祝日は「国民の祝日に関する法律」に沿って計算しています。春分の日・秋分の日は近似式による計算のため、国立天文台が毎年2月に公表する翌年の暦要項（内閣府の祝日一覧）と照合してください。法改正による変更は自動では反映されません。</p></section>';
     return html;
@@ -446,8 +749,8 @@
       '<button type="button" class="btn primary" data-action="export-json">JSONファイルに保存</button> ' +
       '<label class="btn">JSONファイルから読み込む<input type="file" id="import-json" accept="application/json,.json" hidden></label></section>' +
       '<section class="card"><h2>保存済みの月</h2>' + (months.length ? '<p>' + months.map(esc).join('、') + '</p>' : '<p class="hint">まだありません。</p>') +
-      '<button type="button" class="btn" data-action="clear-month">' + ui.y + '年' + ui.m + '月の割当・不可日をすべて消す</button></section>' +
-      '<section class="card"><h2>初期化</h2><p class="hint">職員・設定・すべての月のデータを削除します。元に戻せません。</p>' +
+      '<button type="button" class="btn" data-action="clear-month">' + ui.y + '年' + ui.m + '月の割当・代休・不可日などをすべて消す</button></section>' +
+      '<section class="card"><h2>初期化</h2><p class="hint">職員・条件・設定・すべての月のデータを削除します。元に戻せません。</p>' +
       '<button type="button" class="btn danger" data-action="reset-all">すべて初期化</button></section>' +
       '<section class="card"><h2>個人情報について</h2><p class="hint">このアプリに入力するのは職員の氏名と勤務希望のみを想定しています。患者情報は入力しないでください。院内PCで使う場合は、所属施設の情報セキュリティ規程に従ってください。</p></section>';
   }
@@ -467,9 +770,11 @@
     render();
   });
 
+  function ruleById(id) { return state.rules.find((r) => r.id === id); }
+
   $view.addEventListener('click', (e) => {
     const b = e.target.closest('[data-action]');
-    if (!b) return;
+    if (!b || b.matches('input[type="checkbox"]')) return;
     const md = monthData();
     switch (b.dataset.action) {
       case 'goto-staff': ui.tab = 'staff'; break;
@@ -481,6 +786,7 @@
       case 'clear-unlocked':
         for (const k of Object.keys(md.assignments)) if (!md.locks[k]) delete md.assignments[k];
         md.lastUnfilled = [];
+        refreshCompOff();
         save(); toast('ロック以外の割当を消しました');
         break;
       case 'lock-all':
@@ -488,6 +794,7 @@
         save(); toast('割当済みの枠をすべてロックしました');
         break;
       case 'unlock-all': md.locks = {}; save(); toast('ロックを解除しました'); break;
+      case 'recompute-compoff': refreshCompOff(); save(); toast('代休を入れ直しました'); break;
       case 'toggle-lock': {
         const k = b.dataset.slot;
         if (md.locks[k]) delete md.locks[k]; else md.locks[k] = true;
@@ -511,12 +818,49 @@
         break;
       }
       case 'delete-staff': {
-        const p = state.staff.find((x) => x.id === b.dataset.staff);
+        const p = staffById(b.dataset.staff);
         if (!p || !confirm(p.name + ' さんを削除しますか？\n（過去の当直表では「削除済み」と表示されます。休止にするだけなら「在籍」のチェックを外してください）')) return;
         state.staff = state.staff.filter((x) => x.id !== p.id);
         save();
         break;
       }
+      // --- 条件 ---
+      case 'rule-new': openCatalog(); return;
+      case 'rule-edit': { const r = ruleById(b.dataset.rule); if (r) openEditor(r, false); return; }
+      case 'rule-dup': {
+        const r = ruleById(b.dataset.rule);
+        if (!r) return;
+        const copy = JSON.parse(JSON.stringify(r));
+        copy.id = R.createRule(r.type).id;
+        copy.label = (r.label || R.ruleName(r)) + '（コピー）';
+        state.rules.splice(state.rules.indexOf(r) + 1, 0, copy);
+        afterRulesChanged();
+        break;
+      }
+      case 'rule-move': {
+        const i = state.rules.findIndex((r) => r.id === b.dataset.rule);
+        const j = i + Number(b.dataset.dir);
+        if (i < 0 || j < 0 || j >= state.rules.length) return;
+        [state.rules[i], state.rules[j]] = [state.rules[j], state.rules[i]];
+        save();
+        break;
+      }
+      case 'rule-delete': {
+        const r = ruleById(b.dataset.rule);
+        if (!r || !confirm('条件「' + R.ruleName(r) + '」を削除しますか？\n（一時的に止めるだけなら、左のスイッチをオフにしてください）')) return;
+        state.rules = state.rules.filter((x) => x.id !== r.id);
+        afterRulesChanged();
+        break;
+      }
+      case 'rules-export':
+        download('当直表_条件セット.json', JSON.stringify({ kind: 'duty-roster-rules', version: 1, rules: state.rules }, null, 2), 'application/json');
+        return;
+      case 'rules-reset':
+        if (!confirm('条件を初期状態（掛け持ち禁止・勤務間隔1日・回数の均等化・詰めすぎ防止・希望日・連続勤務6日まで）に戻しますか？\n今の条件はすべて置き換わります。')) return;
+        state.rules = S.defaultRules({});
+        afterRulesChanged();
+        break;
+      // --- 設定 ---
       case 'save-holidays': {
         const { out, bad } = parseCustomHolidays(document.getElementById('custom-holidays').value);
         if (bad.length) { alert('形式が正しくない行があります:\n' + bad.join('\n') + '\n\n「12-29 年末年始」または「2027-01-04 施設休日」の形式で入力してください。'); return; }
@@ -533,6 +877,7 @@
         toast('入力欄に追加しました。「休日を保存」を押すと反映されます（1/1は祝日として自動計算されます）');
         return;
       }
+      // --- データ ---
       case 'export-json': {
         const d = new Date();
         download('当直表データ_' + d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0') + '.json',
@@ -540,7 +885,7 @@
         return;
       }
       case 'clear-month':
-        if (!confirm(ui.y + '年' + ui.m + '月の割当・ロック・不可日・希望日をすべて消しますか？')) return;
+        if (!confirm(ui.y + '年' + ui.m + '月の割当・ロック・代休・不可日・休・希望日をすべて消しますか？')) return;
         delete state.months[ym()];
         save();
         break;
@@ -561,17 +906,30 @@
       const k = el.dataset.slot;
       if (el.value) md.assignments[k] = el.value; else delete md.assignments[k];
       md.locks[k] = true; // 手で決めた枠は自動作成で上書きしない
+      if (hasCompOffRule()) refreshCompOff();
       save();
       render();
       return;
     }
+    if (el.dataset.action === 'rule-toggle') {
+      const r = ruleById(el.dataset.rule);
+      if (r) { r.enabled = el.checked; afterRulesChanged(); render(); }
+      return;
+    }
     if (el.dataset.field) {
-      const p = state.staff.find((x) => x.id === el.dataset.staff);
+      const p = staffById(el.dataset.staff);
       if (!p) return;
       if (el.dataset.field === 'name') p.name = el.value.trim() || p.name;
       if (el.dataset.field === 'type') p.types[el.dataset.type] = el.checked;
       if (el.dataset.field === 'active') p.active = el.checked;
       if (el.dataset.field === 'max') p.maxPerMonth = el.value === '' ? null : Math.max(0, Number(el.value));
+      if (el.dataset.field === 'tags') p.tags = [...new Set(el.value.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean))];
+      if (el.dataset.field === 'dow') {
+        const d = Number(el.dataset.dow);
+        const set = new Set(p.workDows || DEFAULT_WORK_DOWS);
+        if (el.checked) set.add(d); else set.delete(d);
+        p.workDows = [...set].sort();
+      }
       save();
       render();
       return;
@@ -580,7 +938,6 @@
       const s = state.settings;
       const k = el.dataset.setting;
       if (k === 'type') s.enabledTypes[el.dataset.type] = el.checked;
-      else if (k === 'restDays') s.restDays = Math.max(0, Math.min(14, Number(el.value) || 0));
       else if (k === 'cumulativeScope') s.cumulativeScope = el.value;
       else s[k] = el.checked;
       save();
@@ -589,21 +946,28 @@
       return;
     }
     if (el.id === 'import-json' && el.files && el.files[0]) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const obj = JSON.parse(reader.result);
-          if (!obj || !Array.isArray(obj.staff)) throw new Error('当直表アシストのデータではありません');
-          if (!confirm('現在のデータを、読み込んだファイルの内容で置き換えます。よろしいですか？')) return;
-          state = normalize(obj);
-          save();
-          render();
-          toast('読み込みました');
-        } catch (err) {
-          alert('読み込めませんでした: ' + err.message);
-        }
-      };
-      reader.readAsText(el.files[0]);
+      readJsonFile(el.files[0], (obj) => {
+        if (!obj || !Array.isArray(obj.staff)) throw new Error('当直表アシストのデータではありません');
+        if (!confirm('現在のデータを、読み込んだファイルの内容で置き換えます。よろしいですか？')) return;
+        state = normalize(obj);
+        save();
+        render();
+        toast('読み込みました');
+      });
+      return;
+    }
+    if (el.id === 'import-rules' && el.files && el.files[0]) {
+      readJsonFile(el.files[0], (obj) => {
+        const rules = obj && obj.kind === 'duty-roster-rules' ? obj.rules : Array.isArray(obj && obj.rules) ? obj.rules : null;
+        if (!Array.isArray(rules)) throw new Error('条件セットのファイルではありません');
+        const known = rules.filter((r) => r && R.get(r.type));
+        const replace = confirm('読み込んだ条件 ' + known.length + '件で、今の条件を置き換えますか？\n「キャンセル」を押すと、今の条件の後ろに追加します。');
+        const fresh = known.map((r) => Object.assign({}, r, { id: R.createRule(r.type).id }));
+        state.rules = replace ? fresh : state.rules.concat(fresh);
+        afterRulesChanged();
+        render();
+        toast('条件を読み込みました' + (known.length < rules.length ? '（この版で使えない条件 ' + (rules.length - known.length) + '件は除外）' : ''));
+      });
     }
   });
 

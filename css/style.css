@@ -18,6 +18,10 @@
   --warn-bg: #fff6e0;
   --ok: #2e6b3a;
   --ok-bg: #e8f3ea;
+  --soft: #6a4e9a;
+  --soft-bg: #f1ecf8;
+  --off: #2f6f8f;
+  --off-bg: #e4f0f6;
   --radius: 8px;
   font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
   color: var(--ink);
@@ -27,6 +31,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; }
 h1, h2, h3 { line-height: 1.3; }
 h2 { font-size: 1.05rem; margin: 0 0 .6rem; }
@@ -90,6 +95,7 @@ code { background: var(--line-soft); padding: 0 .3em; border-radius: 4px; }
 .chip.ok { background: var(--ok-bg); color: var(--ok); }
 .chip.warn { background: var(--warn-bg); color: var(--warn); }
 .chip.error { background: var(--error-bg); color: var(--error); }
+.chip.soft { background: var(--soft-bg); color: var(--soft); }
 
 /* ---------- 当直表 ---------- */
 .layout-2col { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 1.25rem; align-items: start; }
@@ -118,6 +124,7 @@ thead th { position: sticky; top: 0; background: #faf9f6; font-size: .82rem; col
   border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink);
 }
 .cell.is-empty select { background: var(--warn-bg); border-color: #ecd59e; }
+.cell.has-soft select { background: var(--soft-bg); border-color: #cdbfe6; }
 .cell.has-error select { background: var(--error-bg); border-color: var(--error); color: var(--error); font-weight: 600; }
 .lock { border: 0; background: none; cursor: pointer; font-size: .95rem; opacity: .35; padding: .1rem; }
 .lock.on { opacity: 1; }
@@ -132,6 +139,14 @@ thead th { position: sticky; top: 0; background: #faf9f6; font-size: .82rem; col
 tr.inactive td { color: #a7aeb0; }
 .issues { padding-left: 1.1rem; margin: .3rem 0; font-size: .85rem; color: var(--error); }
 .issues.warn { color: var(--warn); }
+.issues.soft { color: var(--soft); }
+.rule-ref { color: var(--ink-2); font-size: .78rem; }
+.soft-list { margin-top: .6rem; font-size: .88rem; }
+.soft-list summary { cursor: pointer; color: var(--soft); font-weight: 600; }
+.roster.with-compoff .col-compoff { width: 9rem; }
+.compoff-cell { font-size: .8rem; }
+.tag-off { display: inline-block; background: var(--off-bg); color: var(--off); border-radius: 4px; padding: 0 .35rem; margin: 1px 2px 1px 0; font-weight: 600; }
+.tag-off.auto { font-weight: 400; border: 1px dashed #9cc3d6; }
 .issues li { margin-bottom: .25rem; }
 
 /* ---------- 不可日・希望日 ---------- */
@@ -147,6 +162,12 @@ tr.inactive td { color: #a7aeb0; }
 .requests td.req.ng button, .mark-ng { color: var(--error); }
 .requests td.req.wish { background: var(--ok-bg); }
 .requests td.req.wish button, .mark-wish { color: var(--ok); }
+.requests td.req.nonwork { background: #efeee9; }
+.requests td.req.leave { background: var(--warn-bg); }
+.requests td.req.leave button, .mark-leave { color: var(--warn); }
+.requests td.req.off { background: var(--off-bg); }
+.requests td.req.off button, .mark-off { color: var(--off); }
+.requests td.req.autoOff button, .mark-autoOff { color: #7fa9be; font-weight: 400 !important; font-style: italic; }
 .requests td.num { font-size: .82rem; color: var(--ink-2); padding: 0 .4rem; }
 
 /* ---------- 職員・設定 ---------- */
@@ -158,6 +179,55 @@ tr.inactive td { color: #a7aeb0; }
 .nowrap { white-space: nowrap; }
 label.check { display: block; margin: .35rem 0; cursor: pointer; }
 label.field { display: block; margin: .35rem 0; }
+.card.wide { max-width: none; }
+.tags-input { font: inherit; width: 9rem; padding: .2rem .4rem; border: 1px solid var(--line); border-radius: 6px; }
+.dows label { font-size: .78rem; margin-right: .15rem; white-space: nowrap; }
+.dows input { margin: 0 1px 0 0; vertical-align: -2px; }
+
+/* ---------- 条件 ---------- */
+.rule-group { margin-top: 1.2rem; max-width: 1000px; }
+.rule-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .9rem; align-items: start; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: .8rem 1rem; margin-bottom: .6rem; }
+.rule-card.disabled { opacity: .55; }
+.rule-head { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.rule-summary { margin: .25rem 0 0; }
+.rule-memo { margin: .25rem 0 0; color: var(--ink-2); font-size: .85rem; }
+.rule-actions { display: flex; flex-wrap: wrap; gap: .25rem; justify-content: flex-end; }
+@media (max-width: 720px) { .rule-card { grid-template-columns: auto minmax(0, 1fr); } .rule-actions { grid-column: 1 / -1; justify-content: flex-start; } }
+.badge { font-size: .75rem; padding: .05rem .5rem; border-radius: 999px; font-weight: 700; white-space: nowrap; }
+.badge.hard { background: var(--accent); color: #fff; }
+.badge.soft { background: var(--soft-bg); color: var(--soft); }
+.badge.issue { background: var(--error-bg); color: var(--error); }
+.switch { position: relative; display: inline-block; width: 2.6rem; height: 1.5rem; margin-top: .1rem; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; background: #cfd3d3; border-radius: 999px; cursor: pointer; transition: background .15s; }
+.switch span::before { content: ""; position: absolute; width: 1.1rem; height: 1.1rem; left: .2rem; top: .2rem; background: #fff; border-radius: 50%; transition: transform .15s; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::before { transform: translateX(1.1rem); }
+.switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+dialog#rule-dialog { border: 0; border-radius: 12px; padding: 0; width: min(760px, 94vw); max-height: 90vh; box-shadow: 0 20px 60px rgba(0,0,0,.25); color: var(--ink); }
+dialog#rule-dialog::backdrop { background: rgba(31, 42, 46, .45); }
+.dlg { display: flex; flex-direction: column; max-height: 90vh; }
+.dlg header, .dlg footer { display: flex; align-items: center; gap: .5rem; padding: .8rem 1.2rem; border-bottom: 1px solid var(--line-soft); }
+.dlg header h2 { margin: 0; flex: 1; }
+.dlg footer { border-top: 1px solid var(--line-soft); border-bottom: 0; }
+.dlg footer .spacer { flex: 1; }
+.dlg-body { overflow-y: auto; padding: 1rem 1.2rem; }
+.dlg-body h3 { margin-top: .4rem; }
+.catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .6rem; margin-bottom: 1rem; }
+.catalog-item { text-align: left; font: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .8rem; cursor: pointer; display: flex; flex-direction: column; gap: .25rem; color: var(--ink); }
+.catalog-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+.catalog-item span { font-size: .85rem; color: var(--ink-2); }
+.catalog-item small { font-size: .78rem; color: var(--accent); }
+.preview { background: var(--accent-soft); border-left: 4px solid var(--accent); padding: .6rem .8rem; border-radius: 4px; margin-bottom: 1rem; font-weight: 600; }
+.field-row { margin-bottom: .9rem; border: 0; padding: 0; }
+.field-row legend, .field-label { font-weight: 600; font-size: .9rem; margin-bottom: .25rem; }
+.field-row > label { display: block; font-weight: 600; font-size: .9rem; }
+.field-row input[type="text"], .field-row textarea, .field-row select { display: block; font: inherit; font-weight: 400; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px; margin-top: .25rem; max-width: 100%; }
+.field-row input[type="text"], .field-row textarea { width: 100%; }
+.field-row .hint { display: block; margin: .2rem 0 0; }
+.chips { display: flex; flex-wrap: wrap; gap: .2rem .9rem; margin-top: .3rem; }
+.check-inline { cursor: pointer; white-space: nowrap; font-weight: 400; }
 .holiday-list { columns: 3 12rem; padding-left: 1rem; font-size: .9rem; margin: .3rem 0; }
 .holiday-list span { font-variant-numeric: tabular-nums; display: inline-block; min-width: 6em; }
 
@@ -173,6 +243,7 @@ label.field { display: block; margin: .35rem 0; }
 /* ---------- 印刷 ---------- */
 .print-area { display: none; }
 @media print {
+  dialog { display: none !important; }
   @page { size: A4 portrait; margin: 12mm; }
   body > *:not(.print-area) { display: none !important; }
   .print-area { display: block; font-size: 10pt; color: #000; }

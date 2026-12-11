@@ -1,40 +1,56 @@
 /*
- * 当直表 自動割当・検証ロジック（UIに依存しない純粋な関数群）
+ * 当直表 自動割当・検証エンジン（UIに依存しない純粋な関数群）
  *
  * 用語:
- *  slot   … 「ある日のある勤務区分」1枠（例: 2026-12-05 の休日日直）。key は 'YYYY-MM-DD|type'
- *  staff  … 職員 {id, name, types:{weekdayNight,holidayDay,holidayNight}, maxPerMonth, active}
+ *  slot   … 「ある日のある勤務区分」1枠。key は 'YYYY-MM-DD|type'
+ *  staff  … 職員 {id, name, tags:[], types:{weekdayNight,holidayDay,holidayNight}, maxPerMonth, active}
+ *  rule   … 条件（js/rules.js の種類 + パラメータ + 必須/努力目標 + 重み）
  *
- * 必須条件（破れない）: 対象区分 / 不可日 / 勤務間隔 / 同日重複 / 月上限
- * 努力目標（スコアで評価）: 区分ごとの回数の均等化 / 合計回数の均等化 / 勤務を詰めすぎない / 希望日
+ * 基本条件（常に必須・削除不可）: 在籍、担当する勤務区分、不可日、職員ごとの月上限
+ * それ以外の条件はすべて rules で設定する。
  */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./holidays.js'));
-  else root.DutyScheduler = factory(root.JPHolidays);
-})(typeof self !== 'undefined' ? self : this, function (H) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./holidays.js'), require('./rules.js'));
+  else root.DutyScheduler = factory(root.JPHolidays, root.DutyRules);
+})(typeof self !== 'undefined' ? self : this, function (H, R) {
   'use strict';
 
-  const SHIFT_TYPES = [
-    { id: 'weekdayNight', label: '平日当直', kind: 'weekday' },
-    { id: 'holidayDay', label: '休日日直', kind: 'holiday' },
-    { id: 'holidayNight', label: '休日当直', kind: 'holiday' },
-  ];
-  const TYPE_IDS = SHIFT_TYPES.map((t) => t.id);
-  const DOW_JA = ['日', '月', '火', '水', '木', '金', '土'];
+  const SHIFT_TYPES = R.SHIFT_TYPES;
+  const TYPE_IDS = R.TYPE_IDS;
+  const DOW_JA = R.DOW_JA;
 
-  // スコアの重み（大きいほど重視）
-  const W = { UNFILLED: 10000, TYPE: 10, TOTAL: 4, NEAR: 1.5, NEAR_WINDOW: 7, WISH: 6 };
+  const W = {
+    UNFILLED: 10000, // 未割当1枠あたり
+    HARD_FINAL: 1000, // 完成後に判定する必須条件（下限・必要人数など）の違反1単位あたり
+    HARD_PICK: 30, // 必須条件の pickCost にかける重み
+    SOFT_CHECK_PICK: 2, // 努力目標の check 違反を候補選びで嫌う度合い（× 重み）
+  };
 
   function defaultSettings() {
     return {
       enabledTypes: { weekdayNight: true, holidayDay: true, holidayNight: true },
       saturdayAsHoliday: true,
-      restDays: 1, // 勤務日の前後この日数以内に別の勤務を入れない
-      allowSameDayDayNight: false, // 同じ日の休日日直＋休日当直を同一人物に許可
       customHolidays: [], // [{date:'YYYY-MM-DD' または 'MM-DD'(毎年), name}]
       cumulativeScope: 'fiscalYear', // 'none' | 'fiscalYear'(4月始まり) | 'calendarYear'
       iterations: 20,
+      // 以下は旧版の設定。defaultRules() で条件に変換するためだけに残している
+      restDays: 1,
+      allowSameDayDayNight: false,
     };
+  }
+
+  /** 初期状態の条件セット（旧版の設定からの移行にも使う） */
+  function defaultRules(settings) {
+    const s = Object.assign(defaultSettings(), settings || {});
+    return [
+      R.createRule('sameDay', { params: { allowDayNight: !!s.allowSameDayDayNight } }),
+      R.createRule('restInterval', { params: { days: Math.max(1, Number(s.restDays) || 1) }, enabled: Number(s.restDays) !== 0 }),
+      R.createRule('balance', { params: { mode: 'perType' }, weight: 10 }),
+      R.createRule('balance', { params: { mode: 'sum' }, weight: 4, label: '合計回数の均等化' }),
+      R.createRule('spread', { weight: 1.5 }),
+      R.createRule('wishes', { weight: 6 }),
+      R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true } }),
+    ];
   }
 
   // ---------- 日付ユーティリティ ----------
@@ -62,7 +78,6 @@
     }
     return '';
   }
-
   function classifyDay(dateStr, settings) {
     const [y, m, d] = dateStr.split('-').map(Number);
     const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
@@ -71,18 +86,15 @@
     const isHoliday = dow === 0 || !!national || !!custom || (dow === 6 && !!settings.saturdayAsHoliday);
     return { date: dateStr, dow, dowLabel: DOW_JA[dow], national, custom, isHoliday };
   }
-
   function buildDays(y, m, settings) {
     const days = [];
     for (let d = 1; d <= daysInMonth(y, m); d++) days.push(classifyDay(ymd(y, m, d), settings));
     return days;
   }
-
   function typesForDay(day, settings) {
     const kind = day.isHoliday ? 'holiday' : 'weekday';
     return SHIFT_TYPES.filter((t) => t.kind === kind && settings.enabledTypes[t.id]).map((t) => t.id);
   }
-
   function buildSlots(y, m, settings) {
     const slots = [];
     for (const day of buildDays(y, m, settings)) {
@@ -93,21 +105,43 @@
     return slots;
   }
 
-  // ---------- コンテキストと状態 ----------
+  // ---------- コンテキスト ----------
   /*
    * input = {
-   *   year, month, staff, settings,
+   *   year, month, staff, settings, rules,
    *   unavailable: {staffId: ['YYYY-MM-DD', ...]}, wishes: {staffId: [...]},
    *   assignments: {slotKey: staffId}, locks: {slotKey: true},
-   *   external: [{date, type, staffId}]  … 前月・翌月の確定済み勤務（間隔チェック用）
-   *   priorCounts: {staffId: {weekdayNight, holidayDay, holidayNight}} … 累計（均等化用）
+   *   leave: {staffId: ['YYYY-MM-DD', ...]}  … 「休」（年休など出勤しない日）。前月・翌月分を含めてよい
+   *   compOff: {staffId: [{date, auto}]}     … 代休。auto=true は自動で入れたもの（再計算で入れ直す）。前月・翌月分は固定扱い
+   *   external: [{date, type, staffId}]  … 前月・翌月の確定済み勤務
+   *   priorCounts: {staffId: {weekdayNight, holidayDay, holidayNight}} … 累計
    * }
    */
+  function compileRules(rules) {
+    const out = [];
+    for (const r of rules || []) {
+      if (!r || r.enabled === false) continue;
+      const def = R.get(r.type);
+      if (!def) continue; // 未知の種類は無視（新しい版で作ったデータ等）
+      out.push({
+        id: r.id, def, params: R.fillParams(def, r.params),
+        level: def.levels.includes(r.level) ? r.level : def.defaultLevel,
+        weight: Number(r.weight ?? def.defaultWeight) || 0,
+        name: R.ruleName(r), target: def.target,
+      });
+    }
+    return out;
+  }
+
   function createContext(input) {
     const settings = Object.assign(defaultSettings(), input.settings || {});
+    settings.enabledTypes = Object.assign(defaultSettings().enabledTypes, settings.enabledTypes || {});
+    const days = buildDays(input.year, input.month, settings);
     const slots = buildSlots(input.year, input.month, settings);
     const slotByKey = new Map(slots.map((s) => [s.key, s]));
-    const staff = (input.staff || []).slice();
+    const slotsByDate = new Map();
+    for (const s of slots) { if (!slotsByDate.has(s.date)) slotsByDate.set(s.date, []); slotsByDate.get(s.date).push(s); }
+    const staff = (input.staff || []).map((p) => Object.assign({ tags: [] }, p));
     const staffById = new Map(staff.map((p) => [p.id, p]));
     const toSet = (obj, id) => new Set((obj && obj[id]) || []);
     const unavailable = new Map(staff.map((p) => [p.id, toSet(input.unavailable, p.id)]));
@@ -115,20 +149,54 @@
     const prior = new Map(staff.map((p) => {
       const c = (input.priorCounts && input.priorCounts[p.id]) || {};
       const row = {};
-      let total = 0;
-      for (const t of TYPE_IDS) { row[t] = c[t] || 0; total += row[t]; }
-      row.total = total;
+      for (const t of TYPE_IDS) row[t] = c[t] || 0;
       return [p.id, row];
     }));
     const external = (input.external || [])
       .filter((e) => staffById.has(e.staffId))
-      .map((e) => ({ key: 'ext:' + e.date + '|' + e.type, dayNum: toDayNum(e.date), type: e.type, staffId: e.staffId, external: true }));
+      .map((e) => ({ key: 'ext:' + e.date + '|' + e.type, date: e.date, dayNum: toDayNum(e.date), type: e.type, staffId: e.staffId, day: classifyDay(e.date, settings), external: true }));
     const activeTypes = TYPE_IDS.filter((t) => settings.enabledTypes[t] && slots.some((s) => s.type === t));
-    return { input, settings, slots, slotByKey, staff, staffById, unavailable, wishes, prior, external, activeTypes };
+    const allRules = compileRules(input.rules || defaultRules(settings));
+    const rules = allRules.filter((r) => r.target === 'duty');
+    const compOffRules = allRules.filter((r) => r.target === 'compOff');
+
+    // 勤務カレンダー: 今月の前後14日を含めて、職員ごとの「通常の出勤日」を持つ
+    const first = toDayNum(days[0].date), last = toDayNum(days[days.length - 1].date);
+    const rangeStart = first - 14, rangeLen = (last - first + 1) + 28;
+    const rangeDays = [];
+    for (let i = 0; i < rangeLen; i++) rangeDays.push(classifyDay(fromDayNum(rangeStart + i), settings));
+    const leave = new Map(staff.map((p) => [p.id, new Set(((input.leave || {})[p.id]) || [])]));
+    const regular = new Map(staff.map((p) => {
+      const dows = Array.isArray(p.workDows) ? p.workDows : [1, 2, 3, 4, 5];
+      const arr = new Uint8Array(rangeLen);
+      for (let i = 0; i < rangeLen; i++) {
+        const d = rangeDays[i];
+        arr[i] = !d.isHoliday && dows.includes(d.dow) && !leave.get(p.id).has(d.date) ? 1 : 0;
+      }
+      return [p.id, arr];
+    }));
+    const compOffAll = new Map(), compOffFixed = new Map();
+    for (const p of staff) {
+      const all = new Set(), fixed = new Set();
+      for (const e of ((input.compOff || {})[p.id]) || []) {
+        const dn = toDayNum(e.date);
+        all.add(dn);
+        if (!e.auto || dn < first || dn > last) fixed.add(dn);
+      }
+      compOffAll.set(p.id, all); compOffFixed.set(p.id, fixed);
+    }
+    return {
+      input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, prior, external, activeTypes,
+      first, last, rangeStart, rangeLen, rangeDays, leave, regular, compOffAll, compOffFixed,
+      rules, compOffRules, hardChecks: rules.filter((r) => r.level === 'hard' && r.def.check), softChecks: rules.filter((r) => r.level === 'soft' && r.def.check),
+    };
   }
 
-  function emptyState(ctx) {
-    const st = { assign: new Map(), byStaff: new Map(), cnt: new Map() };
+  // ---------- 状態 ----------
+  /** includeAutoCompOff: true なら自動で入れた代休も含める（検証用）。false なら固定分のみ（自動作成用） */
+  function emptyState(ctx, includeAutoCompOff) {
+    const st = { assign: new Map(), byStaff: new Map(), cnt: new Map(), compOff: new Map() };
+    for (const p of ctx.staff) st.compOff.set(p.id, new Set((includeAutoCompOff ? ctx.compOffAll : ctx.compOffFixed).get(p.id)));
     for (const p of ctx.staff) {
       st.byStaff.set(p.id, []);
       const c = { total: 0 };
@@ -138,17 +206,15 @@
     for (const e of ctx.external) st.byStaff.get(e.staffId).push(e);
     return st;
   }
-
   function assign(ctx, st, slot, staffId) {
     st.assign.set(slot.key, staffId);
     const list = st.byStaff.get(staffId);
     if (!list) return; // 削除済みの職員
-    list.push({ key: slot.key, dayNum: slot.dayNum, type: slot.type });
+    list.push({ key: slot.key, date: slot.date, dayNum: slot.dayNum, type: slot.type, day: slot.day });
     const c = st.cnt.get(staffId);
     c[slot.type]++;
     c.total++;
   }
-
   function unassign(ctx, st, slot) {
     const staffId = st.assign.get(slot.key);
     if (staffId === undefined) return;
@@ -161,105 +227,162 @@
     c[slot.type]--;
     c.total--;
   }
-
   function cloneState(st) {
-    const n = { assign: new Map(st.assign), byStaff: new Map(), cnt: new Map() };
+    const n = { assign: new Map(st.assign), byStaff: new Map(), cnt: new Map(), compOff: new Map() };
+    for (const [id, set] of st.compOff) n.compOff.set(id, new Set(set));
     for (const [id, list] of st.byStaff) n.byStaff.set(id, list.slice());
     for (const [id, c] of st.cnt) n.cnt.set(id, Object.assign({}, c));
     return n;
   }
 
-  // ---------- 必須条件 ----------
-  /** staffId を slot に入れた場合に破れる必須条件の理由一覧（空なら割当可能） */
-  function hardViolations(ctx, st, staffId, slot, ignoreKeys) {
-    const reasons = [];
-    const p = ctx.staffById.get(staffId);
-    if (!p) return ['職員データがありません'];
-    const ignore = new Set(ignoreKeys || []);
-    ignore.add(slot.key);
-    if (!p.active) reasons.push('休止中の職員');
-    if (!p.types || !p.types[slot.type]) reasons.push('この勤務区分の対象外');
-    if (ctx.unavailable.get(staffId).has(slot.date)) reasons.push('不可日');
+  /*
+   * 条件が「いまの割当状況」を読むための窓口。
+   * ignore に入れた枠は、無いものとして扱う（自分自身の枠を除いて判定するため）。
+   */
+  function makeView(ctx, st, ignore) {
+    const has = ignore && ignore.size > 0;
+    return {
+      ctx, st,
+      days: ctx.days, slots: ctx.slots, staffList: ctx.staff, activeTypes: ctx.activeTypes,
+      staff: (id) => ctx.staffById.get(id),
+      staffName: (id) => { const p = ctx.staffById.get(id); return p ? p.name : '（削除済み）'; },
+      /** その職員の勤務一覧（前月・翌月の確定分を含む）[{key,date,dayNum,type,day,external?}] */
+      list: (id) => { const l = st.byStaff.get(id) || []; return has ? l.filter((a) => !ignore.has(a.key)) : l; },
+      /** その職員の今月の勤務一覧 */
+      monthList: (id) => (st.byStaff.get(id) || []).filter((a) => !a.external && !(has && ignore.has(a.key))),
+      count: (id) => st.cnt.get(id) || {},
+      prior: (id) => ctx.prior.get(id) || {},
+      wishes: (id) => ctx.wishes.get(id) || new Set(),
+      assignedTo: (key) => (has && ignore.has(key) ? undefined : st.assign.get(key)),
+      slotsOnDate: (date) => ctx.slotsByDate.get(date) || [],
+      // --- 勤務カレンダー・代休 ---
+      dayNum: toDayNum,
+      dateOf: fromDayNum,
+      dayInfo: (date) => { const i = toDayNum(date) - ctx.rangeStart; return ctx.rangeDays[i] || classifyDay(date, ctx.settings); },
+      inMonth: (run) => run.end >= ctx.first && run.start <= ctx.last,
+      monthFirst: ctx.first, monthLast: ctx.last,
+      /** 連続勤務の区間 [{start,end,len}]（dayNum）。p.countTypes / p.countPostNight に従う。extraSlot を足して判定もできる */
+      workRuns: (id, p, extraSlot) => {
+        const base = ctx.regular.get(id);
+        if (!base) return [];
+        const off = st.compOff.get(id) || new Set();
+        const n = ctx.rangeLen, rs = ctx.rangeStart;
+        const w = new Uint8Array(n);
+        for (let i = 0; i < n; i++) w[i] = base[i] && !off.has(rs + i) ? 1 : 0;
+        const mark = (a) => {
+          if (!R.matchType(p.countTypes, a.type)) return;
+          const i = a.dayNum - rs;
+          if (i >= 0 && i < n) w[i] = 1;
+          if (p.countPostNight && a.type !== 'holidayDay' && i + 1 >= 0 && i + 1 < n) w[i + 1] = 1;
+        };
+        const l = st.byStaff.get(id) || [];
+        for (const a of l) if (!(has && ignore.has(a.key))) mark(a);
+        if (extraSlot) mark(extraSlot);
+        const runs = [];
+        let s0 = -1;
+        for (let i = 0; i <= n; i++) {
+          if (i < n && w[i]) { if (s0 < 0) s0 = i; }
+          else if (s0 >= 0) { runs.push({ start: rs + s0, end: rs + i - 1, len: i - s0 }); s0 = -1; }
+        }
+        return runs;
+      },
+      /** その職員がその日（dayNum）に出勤しない日か（休日・休・代休で、当直・日直もない） */
+      isOffDay: (id, dn) => {
+        const i = dn - ctx.rangeStart;
+        const base = ctx.regular.get(id);
+        if (!base || i < 0 || i >= ctx.rangeLen) return false;
+        const working = (base[i] && !(st.compOff.get(id) || new Set()).has(dn)) || (st.byStaff.get(id) || []).some((a) => a.dayNum === dn);
+        return !working;
+      },
+      compOffOn: (date) => { const dn = toDayNum(date); return ctx.staff.filter((p) => (st.compOff.get(p.id) || new Set()).has(dn)).map((p) => p.id); },
+      leaveOn: (date) => ctx.staff.filter((p) => ctx.leave.get(p.id).has(date)).map((p) => p.id),
+      compOffsOf: (id) => [...(st.compOff.get(id) || [])].sort((a, b) => a - b),
+      /** 休日（土日祝・施設休日）の当直・日直の日（dayNum）。前月・翌月の確定分を含む */
+      holidayWork: (id) => (st.byStaff.get(id) || []).filter((a) => a.day && a.day.isHoliday).map((a) => a.dayNum),
+    };
+  }
 
+  // ---------- 判定 ----------
+  function coreViolations(ctx, st, staffId, slot, ignore) {
+    const p = ctx.staffById.get(staffId);
+    if (!p) return [{ ruleId: null, ruleName: '基本', message: '職員データがありません' }];
+    const out = [];
+    const add = (message) => out.push({ ruleId: null, ruleName: '基本', message });
+    if (!p.active) add('休止中の職員');
+    if (!p.types || !p.types[slot.type]) add('この勤務区分の対象外');
+    if (ctx.unavailable.get(staffId).has(slot.date)) add('不可日');
+    if (ctx.leave.get(staffId).has(slot.date)) add('休み（年休など）');
+    if ((st.compOff.get(staffId) || new Set()).has(slot.dayNum)) add('代休日');
     if (p.maxPerMonth !== null && p.maxPerMonth !== undefined && p.maxPerMonth !== '') {
       let total = 0;
       for (const a of st.byStaff.get(staffId)) if (!a.external && !ignore.has(a.key)) total++;
-      if (total + 1 > Number(p.maxPerMonth)) reasons.push('月の上限回数（' + p.maxPerMonth + '回）超過');
+      if (total + 1 > Number(p.maxPerMonth)) add('月の上限回数（' + p.maxPerMonth + '回）超過');
     }
+    return out;
+  }
 
-    const rest = Number(ctx.settings.restDays) || 0;
-    for (const a of st.byStaff.get(staffId)) {
-      if (ignore.has(a.key)) continue;
-      const diff = Math.abs(a.dayNum - slot.dayNum);
-      if (diff === 0) {
-        const pair = new Set([a.type, slot.type]);
-        const okPair = ctx.settings.allowSameDayDayNight && pair.has('holidayDay') && pair.has('holidayNight');
-        if (!okPair) reasons.push('同じ日に別の勤務あり');
-      } else if (diff <= rest) {
-        const od = fromDayNum(a.dayNum);
-        reasons.push(Number(od.slice(5, 7)) + '/' + Number(od.slice(8)) + ' の勤務と間隔が' + diff + '日（' + rest + '日空ける設定）');
-      }
+  function ruleViolations(ctx, st, staffId, slot, ignore, rules) {
+    if (!ctx.staffById.has(staffId)) return [];
+    const v = makeView(ctx, st, ignore);
+    const out = [];
+    for (const r of rules) {
+      for (const message of r.def.check(v, staffId, slot, r.params) || []) out.push({ ruleId: r.id, ruleName: r.name, message });
     }
-    return reasons;
+    return out;
   }
 
-  function canAssign(ctx, st, staffId, slot, ignoreKeys) {
-    return hardViolations(ctx, st, staffId, slot, ignoreKeys).length === 0;
+  function ignoreSet(slot, ignoreKeys) {
+    const s = new Set(ignoreKeys || []);
+    s.add(slot.key);
+    return s;
   }
 
-  // ---------- 努力目標（スコア：小さいほど良い） ----------
-  function sumSqDev(values) {
-    if (values.length === 0) return 0;
-    const mean = values.reduce((a, b) => a + b, 0) / values.length;
-    return values.reduce((a, v) => a + (v - mean) * (v - mean), 0);
+  /** 必須条件の違反 [{ruleId, ruleName, message}]（空なら割当可能） */
+  function hardViolations(ctx, st, staffId, slot, ignoreKeys) {
+    const ignore = ignoreSet(slot, ignoreKeys);
+    const core = coreViolations(ctx, st, staffId, slot, ignore);
+    return core.concat(ruleViolations(ctx, st, staffId, slot, ignore, ctx.hardChecks));
+  }
+  function softViolations(ctx, st, staffId, slot, ignoreKeys) {
+    return ruleViolations(ctx, st, staffId, slot, ignoreSet(slot, ignoreKeys), ctx.softChecks);
+  }
+  function canAssign(ctx, st, staffId, slot) {
+    const ignore = ignoreSet(slot);
+    if (coreViolations(ctx, st, staffId, slot, ignore).length) return false;
+    const v = makeView(ctx, st, ignore);
+    for (const r of ctx.hardChecks) if ((r.def.check(v, staffId, slot, r.params) || []).length) return false;
+    return true;
   }
 
-  function eligibleStaff(ctx, type) {
-    return ctx.staff.filter((p) => p.active && p.types && p.types[type]);
-  }
-
-  function nearPenalty(dayNums) {
-    // 勤務と勤務の間隔が NEAR_WINDOW 日未満だとペナルティ（詰めすぎ防止）
-    const s = dayNums.slice().sort((a, b) => a - b);
-    let pen = 0;
-    for (let i = 1; i < s.length; i++) {
-      const gap = s[i] - s[i - 1];
-      if (gap < W.NEAR_WINDOW) pen += (W.NEAR_WINDOW - gap) * W.NEAR;
-    }
-    return pen;
-  }
-
+  // ---------- スコア（小さいほど良い） ----------
   function objective(ctx, st) {
     let score = 0;
     for (const slot of ctx.slots) if (!st.assign.has(slot.key)) score += W.UNFILLED;
-
-    for (const t of ctx.activeTypes) {
-      const loads = eligibleStaff(ctx, t).map((p) => ctx.prior.get(p.id)[t] + st.cnt.get(p.id)[t]);
-      score += W.TYPE * sumSqDev(loads);
-    }
-    const anyEligible = ctx.staff.filter((p) => p.active && ctx.activeTypes.some((t) => p.types && p.types[t]));
-    score += W.TOTAL * sumSqDev(anyEligible.map((p) => ctx.prior.get(p.id).total + st.cnt.get(p.id).total));
-
-    for (const p of ctx.staff) {
-      const list = st.byStaff.get(p.id);
-      if (list.length > 1) score += nearPenalty(list.map((a) => a.dayNum));
-      for (const a of list) {
-        if (a.external) continue;
-        if (ctx.wishes.get(p.id).has(fromDayNum(a.dayNum))) score -= W.WISH;
+    const vAll = makeView(ctx, st, null);
+    for (const r of ctx.rules) {
+      if (r.def.penalty) {
+        score += (r.level === 'hard' && !r.def.penaltyAlwaysWeighted ? W.HARD_FINAL : r.weight) * r.def.penalty(vAll, r.params);
+      } else if (r.level === 'soft' && r.def.check) {
+        let n = 0;
+        for (const [key, id] of st.assign) {
+          const slot = ctx.slotByKey.get(key);
+          if (!slot || !ctx.staffById.has(id)) continue;
+          if ((r.def.check(makeView(ctx, st, new Set([key])), id, slot, r.params) || []).length) n++;
+        }
+        score += r.weight * n;
       }
     }
     return score;
   }
 
-  // 貪欲法で1人選ぶときのコスト
   function pickCost(ctx, st, staffId, slot, rnd) {
-    const pr = ctx.prior.get(staffId);
-    const c = st.cnt.get(staffId);
-    let cost = (pr[slot.type] + c[slot.type]) * W.TYPE + (pr.total + c.total) * W.TOTAL;
-    let nearest = Infinity;
-    for (const a of st.byStaff.get(staffId)) nearest = Math.min(nearest, Math.abs(a.dayNum - slot.dayNum));
-    if (nearest < W.NEAR_WINDOW) cost += (W.NEAR_WINDOW - nearest) * W.NEAR * 2;
-    if (ctx.wishes.get(staffId).has(slot.date)) cost -= W.WISH * 2;
+    const v = makeView(ctx, st, null);
+    let cost = 0;
+    for (const r of ctx.rules) {
+      const w = r.level === 'hard' && !r.def.penaltyAlwaysWeighted ? W.HARD_PICK : r.weight;
+      if (r.def.pickCost) cost += w * r.def.pickCost(v, staffId, slot, r.params);
+      else if (r.level === 'soft' && r.def.check && (r.def.check(v, staffId, slot, r.params) || []).length) cost += r.weight * W.SOFT_CHECK_PICK;
+    }
     return cost + rnd() * 3;
   }
 
@@ -275,7 +398,7 @@
     };
   }
 
-  // ---------- 局所探索（入れ替え・付け替えで改善） ----------
+  // ---------- 局所探索（付け替え・入れ替えで改善） ----------
   function improve(ctx, st, freeSlots, maxPasses) {
     let best = objective(ctx, st);
     for (let pass = 0; pass < maxPasses; pass++) {
@@ -323,6 +446,104 @@
     return best;
   }
 
+  // ---------- 代休 ----------
+  function compOffViolations(ctx, st, staffId, dn, rules) {
+    const date = fromDayNum(dn);
+    const had = st.compOff.get(staffId).has(dn);
+    st.compOff.get(staffId).delete(dn); // 自分自身を除いて判定
+    const v = makeView(ctx, st, null);
+    const out = [];
+    for (const r of rules) {
+      if (!r.def.checkCompOff) continue;
+      for (const message of r.def.checkCompOff(v, staffId, date, r.params) || []) out.push({ ruleId: r.id, ruleName: r.name, message });
+    }
+    if (had) st.compOff.get(staffId).add(dn);
+    return out;
+  }
+
+  /** 代休を入れられる日か（基本条件）: 今月内・通常の出勤日・その日に当直日直がない・まだ代休でない */
+  function compOffBasicOk(ctx, st, staffId, dn) {
+    if (dn < ctx.first || dn > ctx.last) return false;
+    if (!ctx.regular.get(staffId)[dn - ctx.rangeStart]) return false;
+    if (st.compOff.get(staffId).has(dn)) return false;
+    return !(st.byStaff.get(staffId) || []).some((a) => a.dayNum === dn);
+  }
+
+  /**
+   * 連続勤務の条件（compOffDemand を持つ条件）が求める区間に、代休を入れていく。
+   * 代休日は「代休の条件」（target: 'compOff'）の必須を満たす日から、努力目標のスコアが良い日を選ぶ。
+   * 戻り値: notes [{staffId, ruleId, ruleName, message}]（入れられなかった区間）
+   */
+  function placeCompOffs(ctx, st) {
+    const notes = [];
+    const demandRules = ctx.rules.filter((r) => r.def.compOffDemand);
+    const hard = ctx.compOffRules.filter((r) => r.level === 'hard');
+    const soft = ctx.compOffRules.filter((r) => r.level === 'soft');
+    for (const r of demandRules) {
+      for (const p of ctx.staff) {
+        if (!p.active) continue;
+        const skipped = new Set();
+        for (let guard = 0; guard < 40; guard++) {
+          const runs = r.def.compOffDemand(makeView(ctx, st, null), p.id, r.params).filter((x) => !skipped.has(x.start + ':' + x.end));
+          if (!runs.length) break;
+          const run = runs[0];
+          let best = null;
+          for (let dn = Math.max(run.start, ctx.first); dn <= Math.min(run.end, ctx.last); dn++) {
+            if (!compOffBasicOk(ctx, st, p.id, dn)) continue;
+            if (compOffViolations(ctx, st, p.id, dn, hard).length) continue;
+            st.compOff.get(p.id).add(dn);
+            const v = makeView(ctx, st, null);
+            const after = r.def.compOffDemand(v, p.id, r.params);
+            let cost = 0;
+            for (const sr of soft) {
+              if (sr.def.costCompOff) cost += sr.weight * sr.def.costCompOff(v, p.id, fromDayNum(dn), sr.params);
+              else if ((sr.def.checkCompOff(v, p.id, fromDayNum(dn), sr.params) || []).length) cost += sr.weight * 2;
+            }
+            st.compOff.get(p.id).delete(dn);
+            const excess = after.reduce((a, x) => a + (x.len - x.max), 0);
+            const key = after.length * 1000 + excess * 50 + cost + v.compOffOn(fromDayNum(dn)).length * 0.5;
+            if (!best || key < best.key) best = { dn, key };
+          }
+          if (!best) {
+            skipped.add(run.start + ':' + run.end);
+            const inMonthOnlyOutside = run.end < ctx.first || run.start > ctx.last;
+            notes.push({
+              staffId: p.id, ruleId: r.id, ruleName: r.name,
+              message: p.name + 'さん ' + Number(fromDayNum(run.start).slice(5, 7)) + '/' + Number(fromDayNum(run.start).slice(8)) + '〜' +
+                Number(fromDayNum(run.end).slice(5, 7)) + '/' + Number(fromDayNum(run.end).slice(8)) + '（' + run.len + '日連続）: ' +
+                (inMonthOnlyOutside ? '今月の外の区間です' : run.end > ctx.last ? '今月内に置ける日がないため、翌月の当直表を作るときに翌月の日へ代休が入ります' : '代休の条件を満たす日が今月内にありません'),
+            });
+            continue;
+          }
+          st.compOff.get(p.id).add(best.dn);
+        }
+      }
+    }
+    return notes;
+  }
+
+  /** 今月分の代休を {staffId: [{date, auto}]} にする */
+  function exportCompOff(ctx, st) {
+    const out = {};
+    for (const p of ctx.staff) {
+      const fixed = ctx.compOffFixed.get(p.id);
+      const list = [...st.compOff.get(p.id)].filter((dn) => dn >= ctx.first && dn <= ctx.last).sort((a, b) => a - b)
+        .map((dn) => ({ date: fromDayNum(dn), auto: !fixed.has(dn) }));
+      if (list.length) out[p.id] = list;
+    }
+    return out;
+  }
+
+  /** 当直・日直はそのままで、自動の代休だけを入れ直す（手動で直したあとなどに使う） */
+  function recomputeCompOffs(input) {
+    const ctx = createContext(input);
+    const st = emptyState(ctx, false);
+    const given = input.assignments || {};
+    for (const slot of ctx.slots) if (given[slot.key] && ctx.staffById.has(given[slot.key])) assign(ctx, st, slot, given[slot.key]);
+    const notes = placeCompOffs(ctx, st);
+    return { compOff: exportCompOff(ctx, st), compOffNotes: notes };
+  }
+
   // ---------- 自動割当 ----------
   /**
    * ロックされた枠は維持し、それ以外を自動で割り当てる。
@@ -336,7 +557,7 @@
     const locks = input.locks || {};
     const given = input.assignments || {};
 
-    const base = emptyState(ctx);
+    const base = emptyState(ctx, false);
     const lockedSlots = new Set();
     for (const slot of ctx.slots) {
       const id = given[slot.key];
@@ -373,7 +594,8 @@
     const unfilled = ctx.slots
       .filter((s) => !best.st.assign.has(s.key))
       .map((s) => ({ key: s.key, reason: explainUnfillable(ctx, best.st, s) }));
-    return { assignments, unfilled, score: best.score };
+    const compOffNotes = placeCompOffs(ctx, best.st);
+    return { assignments, unfilled, score: best.score, compOff: exportCompOff(ctx, best.st), compOffNotes };
   }
 
   function explainUnfillable(ctx, st, slot) {
@@ -383,7 +605,7 @@
       if (!p.active || !p.types || !p.types[slot.type]) continue;
       eligible++;
       const r = hardViolations(ctx, st, p.id, slot);
-      const head = r.length ? (r[0].includes('間隔') ? '勤務間隔' : r[0]) : '他の枠との兼ね合い';
+      const head = r.length ? (r[0].ruleId ? r[0].ruleName : r[0].message) : '他の枠との兼ね合い';
       tally.set(head, (tally.get(head) || 0) + 1);
     }
     if (eligible === 0) return 'この区分の対象職員がいません';
@@ -391,44 +613,77 @@
   }
 
   // ---------- 検証（手動調整後のチェック） ----------
-  /** 戻り値: {issues:[{key, staffId, level:'error'|'warn', message}], counts:{staffId:{type..., total}}} */
+  /**
+   * 戻り値: {issues, counts}
+   *  issues: [{key, staffId, level, message, ruleId, ruleName}]
+   *    level: 'error' = 必須条件の違反 / 'warn' = 未割当 / 'soft' = 努力目標の未達
+   */
   function validate(input) {
     const ctx = createContext(input);
-    const st = emptyState(ctx);
+    const st = emptyState(ctx, true);
     const given = input.assignments || {};
     for (const slot of ctx.slots) {
       const id = given[slot.key];
       if (id) assign(ctx, st, slot, id);
     }
     const issues = [];
+    const push = (key, staffId, level, x) => issues.push({ key, staffId, level, message: x.message, ruleId: x.ruleId || null, ruleName: x.ruleName || '基本' });
+    const softForValidate = ctx.softChecks.filter((r) => r.def.checkInValidate !== false);
+    const hardForValidate = ctx.hardChecks.filter((r) => r.def.checkInValidate !== false);
     for (const slot of ctx.slots) {
       const id = st.assign.get(slot.key);
-      if (id === undefined) { issues.push({ key: slot.key, staffId: null, level: 'warn', message: '未割当' }); continue; }
-      if (!ctx.staffById.has(id)) { issues.push({ key: slot.key, staffId: id, level: 'error', message: '削除された職員が割り当てられています' }); continue; }
-      for (const r of hardViolations(ctx, st, id, slot)) issues.push({ key: slot.key, staffId: id, level: 'error', message: r });
+      if (id === undefined) { push(slot.key, null, 'warn', { message: '未割当' }); continue; }
+      if (!ctx.staffById.has(id)) { push(slot.key, id, 'error', { message: '削除された職員が割り当てられています' }); continue; }
+      const ignore = ignoreSet(slot);
+      for (const x of coreViolations(ctx, st, id, slot, ignore)) push(slot.key, id, 'error', x);
+      for (const x of ruleViolations(ctx, st, id, slot, ignore, hardForValidate)) push(slot.key, id, 'error', x);
+      for (const x of ruleViolations(ctx, st, id, slot, ignore, softForValidate)) push(slot.key, id, 'soft', x);
+    }
+    const vAll = makeView(ctx, st, null);
+    for (const r of ctx.rules) {
+      if (!r.def.finalIssues) continue;
+      for (const f of r.def.finalIssues(vAll, r.params) || []) {
+        push(f.key || null, f.staffId || null, f.level === 'soft' || r.level !== 'hard' ? 'soft' : 'error', { message: f.message, ruleId: r.id, ruleName: r.name });
+      }
+    }
+    // 代休のチェック
+    for (const p of ctx.staff) {
+      for (const dn of [...st.compOff.get(p.id)]) {
+        if (dn < ctx.first || dn > ctx.last) continue;
+        const date = fromDayNum(dn);
+        const label = Number(date.slice(5, 7)) + '/' + Number(date.slice(8)) + 'の代休: ';
+        const pushOff = (level, x) => issues.push({ key: null, staffId: p.id, level, message: label + x.message, ruleId: x.ruleId || null, ruleName: x.ruleName || '代休', compOffDate: date });
+        if ((st.byStaff.get(p.id) || []).some((a) => a.dayNum === dn)) pushOff('error', { message: '同じ日に当直・日直あり' });
+        else if (!ctx.regular.get(p.id)[dn - ctx.rangeStart]) pushOff('soft', { message: 'もともと出勤しない日です' });
+        for (const x of compOffViolations(ctx, st, p.id, dn, ctx.compOffRules.filter((r) => r.level === 'hard'))) pushOff('error', x);
+        for (const x of compOffViolations(ctx, st, p.id, dn, ctx.compOffRules.filter((r) => r.level === 'soft'))) pushOff('soft', x);
+      }
     }
     const counts = {};
-    for (const [id, c] of st.cnt) counts[id] = Object.assign({}, c);
+    for (const [id, c] of st.cnt) counts[id] = Object.assign({}, c, { compOff: [...st.compOff.get(id)].filter((dn) => dn >= ctx.first && dn <= ctx.last).length });
     return { issues, counts };
   }
 
-  /** 担当可能かどうか（UIの候補表示用）: {staffId: [理由...]} */
+  /** 候補者ごとの理由（UIの選択肢用）: {staffId: {hard:[文], soft:[文]}} */
   function candidateReasons(input, slotKey) {
     const ctx = createContext(input);
     const slot = ctx.slotByKey.get(slotKey);
     if (!slot) return {};
-    const st = emptyState(ctx);
+    const st = emptyState(ctx, true);
     const given = input.assignments || {};
     for (const s of ctx.slots) if (given[s.key] && s.key !== slotKey && ctx.staffById.has(given[s.key])) assign(ctx, st, s, given[s.key]);
     const out = {};
-    for (const p of ctx.staff) out[p.id] = hardViolations(ctx, st, p.id, slot);
+    const fmt = (x) => x.message;
+    for (const p of ctx.staff) {
+      out[p.id] = { hard: hardViolations(ctx, st, p.id, slot).map(fmt), soft: softViolations(ctx, st, p.id, slot).map(fmt) };
+    }
     return out;
   }
 
   return {
-    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings,
+    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules,
     ymd, ymKey, daysInMonth, addMonths, toDayNum, fromDayNum,
     classifyDay, buildDays, buildSlots, typesForDay,
-    generate, validate, candidateReasons,
+    generate, validate, candidateReasons, recomputeCompOffs,
   };
 });
