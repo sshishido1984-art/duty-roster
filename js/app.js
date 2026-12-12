@@ -551,7 +551,7 @@
       ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => '<span class="lg"><b class="code c-' + k + '">' + C[k].mark + '</b>' + esc(C[k].name) + (C[k].time ? ' <small>' + esc(C[k].time) + '</small>' : '') + '</span>').join('') +
       '</div><span class="spacer"></span><button type="button" class="btn" data-action="export-personal-csv">CSV出力</button><button type="button" class="btn" data-action="print-personal">印刷</button></section>' +
       '<p class="hint">夜勤は「入」の日の' + esc(C.nightIn.time) + 'から、「明」の日の' + esc(C.ake.time.replace('〜', '')) + 'までで、<b>夜勤1回＝入りと明けの2日の勤務</b>として出勤日数に数えます。休日の欄の「日」は休日日勤です。' +
-      '下の行は、その日に日勤（休日日勤を含む）で出勤している人数です。「日勤の必要人数」の条件を設定すると部門ごとの行が加わり、必要人数を下回る日が赤くなります。</p>' +
+      '表の下に、その日に日勤（休日日勤を含む）で出勤している人数を、全体と部署ごとに示します（夜勤の入り・明け・代休・休みの人は数えません）。部署ごとの最低人数（「部署」タブ）を設定すると「必要」の数が付き、下回る日が赤くなります。</p>' +
       '<div class="table-wrap"><table class="personal"><thead><tr><th class="sticky">職員</th>' +
       ps.days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
       '<th>出勤<br>日数</th><th>夜勤<br><small>回</small></th><th>休日<br>日勤</th><th>代休</th><th>休</th></tr></thead><tbody>';
@@ -568,19 +568,53 @@
         '<td class="num">' + r.totals.workDays + '</td><td class="num">' + r.totals.nightIn + '</td><td class="num">' + r.totals.holidayDay + '</td><td class="num">' + r.totals.compOff + '</td><td class="num">' + r.totals.leave + '</td></tr>';
     }
     html += '</tbody><tfoot><tr><th class="sticky">日勤の人数（全体）</th>' + dayCount.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + '">' + n + '</td>').join('') + '<td colspan="5"></td></tr>';
-    // 「日勤の必要人数」の条件ごとに、対象部門の人数と不足を表示
-    for (const rule of state.rules.filter((r) => r.enabled !== false && r.type === 'dayStaffMin')) {
-      const p = R.fillParams(R.get('dayStaffMin'), rule.params);
-      const members = people.filter((row) => { const st = staffById(row.staffId); return st && R.matchStaff(p.staff, st); });
-      html += '<tr class="dept-row"><th class="sticky" title="' + esc(R.summarize(rule, H_NAMES)) + '">' + esc(rule.label || R.describeStaff(p.staff, H_NAMES).replace(/^タグ「(.+)」の職員$/, '$1').replace(/の職員$/, '')) + ' <small>必要' + p.min + '</small></th>' +
-        ps.days.map((d, i) => {
-          const n = members.filter((row) => row.cells[i].codes.some((c) => c === 'day' || c === 'holidayDay')).length;
-          const target = R.matchDay(p.dayFilter, d);
-          return '<td class="num ' + dayClass(d) + (target && n < p.min ? ' short' : '') + (target ? '' : ' muted') + '">' + n + '</td>';
-        }).join('') + '<td colspan="5"></td></tr>';
+    // 部署ごとの日勤の人数（必要人数の条件があれば不足を赤く）、部署を合わせた単位・タグの条件の人数
+    const cr = deptCountRows(ps);
+    if (cr.length) html += '<tr class="dept-head"><th class="sticky">部署ごとの日勤の人数</th><td colspan="' + (ps.days.length + 5) + '"></td></tr>';
+    for (const row of cr) {
+      html += '<tr class="dept-row' + (row.kind === 'rule' ? ' unit-row' : '') + '"><th class="sticky" title="' + esc(row.title) + '">' + esc(row.label) + (row.min !== null ? ' <small>必要' + row.min + '</small>' : '') + '</th>' +
+        row.counts.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + (row.short[i] ? ' short' : '') + (row.muted[i] ? ' muted' : '') + '">' + n + '</td>').join('') + '<td colspan="5"></td></tr>';
     }
     html += '</tfoot></table></div>';
     return html;
+  }
+
+  /**
+   * 個人別勤務表の下に出す人数の行。
+   * 1) 部署ごと（部署の一覧の順。所属する職員がいる部署のみ）。その部署だけを対象にした「日勤の必要人数」があれば、必要人数と不足も付ける
+   * 2) 部署が未設定の職員
+   * 3) 複数の部署を合わせた単位・タグで決めた「日勤の必要人数」
+   * 戻り値: [{label, title, min, counts:[n], short:[bool], muted:[bool], kind}]
+   */
+  function deptCountRows(ps) {
+    const people = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; });
+    const working = (row, i) => row.cells[i].codes.some((c) => c === 'day' || c === 'holidayDay');
+    const minRules = state.rules.filter((r) => r.enabled !== false && r.type === 'dayStaffMin').map((r) => ({ r, p: R.fillParams(R.get('dayStaffMin'), r.params) }));
+    const single = (x, id) => x.p.staff.mode === 'depts' && (x.p.staff.depts || []).length === 1 && x.p.staff.depts[0] === id;
+    const out = [];
+    const make = (label, title, members, rules, kind) => {
+      const counts = ps.days.map((d, i) => members.filter((row) => working(row, i)).length);
+      const target = ps.days.map((d) => rules.some((x) => R.matchDay(x.p.dayFilter, d)));
+      const min = rules.length ? Math.max(...rules.map((x) => x.p.min)) : null;
+      const need = ps.days.map((d) => Math.max(0, ...rules.filter((x) => R.matchDay(x.p.dayFilter, d)).map((x) => x.p.min)));
+      out.push({ label, title, min, kind, counts, short: counts.map((n, i) => rules.length > 0 && target[i] && n < need[i]), muted: counts.map((n, i) => rules.length > 0 && !target[i]) });
+    };
+    const used = new Set();
+    for (const d of state.departments) {
+      const members = people.filter((row) => staffById(row.staffId).dept === d.id);
+      if (!members.length) continue;
+      const rules = minRules.filter((x) => single(x, d.id));
+      rules.forEach((x) => used.add(x.r.id));
+      make(d.name, d.name + '（' + members.length + '名）' + (rules.length ? '／' + rules.map((x) => R.summarize(x.r, H_NAMES)).join('／') : ''), members, rules, 'dept');
+    }
+    const none = people.filter((row) => { const p = staffById(row.staffId); return !p.dept || !deptById(p.dept); });
+    if (none.length && state.departments.length) make('部署未設定', '部署が未設定の職員（' + none.length + '名）', none, [], 'none');
+    for (const x of minRules) {
+      if (used.has(x.r.id)) continue;
+      const members = people.filter((row) => R.matchStaff(x.p.staff, staffById(row.staffId)));
+      make(x.r.label || R.describeStaff(x.p.staff, H_NAMES).replace(/^タグ「(.+)」の職員$/, '$1').replace(/の職員$/, ''), R.summarize(x.r, H_NAMES), members, [x], 'rule');
+    }
+    return out;
   }
 
   function personalRows() {
@@ -592,24 +626,28 @@
       cells: r.cells.map((c) => c.codes.filter((k) => k !== 'off').map((k) => C[k].mark).join('/')),
       totals: [r.totals.workDays, r.totals.nightIn, r.totals.holidayDay, r.totals.compOff, r.totals.leave],
     }));
-    return { head, rows, days: ps.days, C };
+    return { head, rows, days: ps.days, C, counts: deptCountRows(ps) };
   }
 
   function personalCsv() {
     const { head, rows, C } = personalRows();
     const cell = (v) => (/[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
     const legend = ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => C[k].mark + '=' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join(' ');
-    const lines = [[ui.y + '年' + ui.m + '月 個人別勤務表'], [legend], head].concat(rows.map((r) => [r.name].concat(r.cells, r.totals)));
+    const { counts } = personalRows();
+    const lines = [[ui.y + '年' + ui.m + '月 個人別勤務表'], [legend], head].concat(rows.map((r) => [r.name].concat(r.cells, r.totals)),
+      counts.length ? [['部署ごとの日勤の人数']].concat(counts.map((c) => [c.label + (c.min !== null ? '（必要' + c.min + '）' : '')].concat(c.counts.map((n, i) => n + (c.short[i] ? '※不足' : ''))))) : []);
     return '\ufeff' + lines.map((l) => l.map((v) => cell(String(v))).join(',')).join('\r\n') + '\r\n';
   }
 
   function printPersonal() {
-    const { head, rows, days, C } = personalRows();
+    const { head, rows, days, C, counts } = personalRows();
     let html = '<h1>' + ui.y + '年' + ui.m + '月 個人別勤務表</h1><p class="print-note">' +
       esc(['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => C[k].mark + '：' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join('　')) + '</p>' +
       '<table class="print-table personal-print"><thead><tr>' + head.map((h, i) => '<th class="' + (i > 0 && i <= days.length ? dayClass(days[i - 1]) : '') + '">' + esc(h).replace('(', '<br>').replace(')', '') + '</th>').join('') + '</tr></thead><tbody>' +
       rows.map((r) => '<tr><td>' + esc(r.name) + '</td>' + r.cells.map((c, i) => '<td class="' + dayClass(days[i]) + '">' + esc(c) + '</td>').join('') + r.totals.map((t) => '<td>' + t + '</td>').join('') + '</tr>').join('') +
-      '</tbody></table>';
+      '</tbody>' + (counts.length ? '<tfoot><tr><th colspan="' + head.length + '" class="print-sub">部署ごとの日勤の人数' + (counts.some((c) => c.short.some(Boolean)) ? '（※ は必要人数を下回る日）' : '') + '</th></tr>' +
+        counts.map((c) => '<tr><td>' + esc(c.label) + (c.min !== null ? '<br><small>必要' + c.min + '</small>' : '') + '</td>' + c.counts.map((n, i) => '<td class="' + dayClass(days[i]) + '">' + n + (c.short[i] ? '※' : '') + '</td>').join('') + '<td colspan="5"></td></tr>').join('') + '</tfoot>' : '') +
+      '</table>';
     document.getElementById('print-area').innerHTML = html;
     const pageStyle = document.createElement('style');
     pageStyle.textContent = '@page { size: A4 landscape; margin: 8mm; }';
