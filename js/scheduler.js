@@ -47,6 +47,17 @@
     };
   }
 
+  /** 夜勤・休日日勤の回数の初期条件: 月の回数を均等にし、夜勤は週1回・休日日勤は月1回まで */
+  function shiftCountRules() {
+    return [
+      R.createRule('balance', { label: '夜勤の回数の均等化', weight: 10, params: { mode: 'sum', scope: 'month', types: ['weekdayNight', 'holidayNight'] } }),
+      R.createRule('balance', { label: '休日日勤の回数の均等化', weight: 10, params: { mode: 'sum', scope: 'month', types: ['holidayDay'] } }),
+      R.createRule('balance', { label: '休日夜勤の回数の均等化', weight: 4, params: { mode: 'sum', scope: 'month', types: ['holidayNight'] } }),
+      R.createRule('windowMax', { label: '夜勤は週1回まで', params: { max: 1, period: 'week', weekStart: '1', types: ['weekdayNight', 'holidayNight'] } }),
+      R.createRule('windowMax', { label: '休日日勤は月1回まで', params: { max: 1, period: 'month', types: ['holidayDay'] } }),
+    ];
+  }
+
   /** 初期状態の条件セット（旧版の設定からの移行にも使う） */
   function defaultRules(settings) {
     const s = Object.assign(defaultSettings(), settings || {});
@@ -57,8 +68,7 @@
       } }),
       R.createRule('sameDay', { params: { allowDayNight: !!s.allowSameDayDayNight } }),
       R.createRule('restInterval', { params: { days: Math.max(1, Number(s.restDays) || 1) }, enabled: Number(s.restDays) !== 0 }),
-      R.createRule('balance', { params: { mode: 'perType' }, weight: 10 }),
-      R.createRule('balance', { params: { mode: 'sum' }, weight: 4, label: '合計回数の均等化' }),
+      ...shiftCountRules(),
       R.createRule('spread', { weight: 1.5 }),
       R.createRule('wishes', { weight: 6 }),
       R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true, countPostNight: true } }),
@@ -901,7 +911,7 @@
   }
 
   return {
-    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, effectiveSettings, shiftTimes, personalSchedule,
+    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, shiftCountRules, effectiveSettings, shiftTimes, personalSchedule,
     ymd, ymKey, daysInMonth, addMonths, toDayNum, fromDayNum,
     classifyDay, buildDays, buildSlots, typesForDay,
     generate, validate, candidateReasons, recomputeCompOffs,

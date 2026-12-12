@@ -266,25 +266,35 @@
   register({
     id: 'windowMax',
     name: '回数の上限',
-    description: '決めた期間（その月、または連続するN日間）に入れる回数の上限を決めます。日・曜日・勤務の種類で絞り込めます。',
-    example: '休日の勤務は月2回まで／連続する7日間に2回まで／金曜の夜勤は月1回まで',
+    description: '決めた期間（その月・1週間・連続するN日間）に入れる回数の上限を決めます。日・曜日・勤務の種類で絞り込めます。',
+    example: '夜勤は週1回まで／休日日勤は月1回まで／連続する7日間に2回まで／金曜の夜勤は月1回まで',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 6,
     params: [
       { key: 'max', label: '上限回数', type: 'int', min: 0, max: 31, default: 2 },
-      { key: 'period', label: '期間', type: 'select', default: 'month', options: [{ value: 'month', label: 'その月' }, { value: 'days', label: '連続するN日間' }] },
+      { key: 'period', label: '期間', type: 'select', default: 'month', options: [
+        { value: 'month', label: 'その月' }, { value: 'week', label: '1週間（暦の週）' }, { value: 'days', label: '連続するN日間' }] },
+      { key: 'weekStart', label: '週の始まり', type: 'select', default: '1', options: [{ value: '1', label: '月曜〜日曜' }, { value: '0', label: '日曜〜土曜' }],
+        showIf: (p) => p.period === 'week', help: '月をまたぐ週は、前月・翌月の確定した勤務も数えます' },
       { key: 'days', label: 'N（日間）', type: 'int', min: 2, max: 31, default: 7, showIf: (p) => p.period === 'days' },
       { key: 'types', label: '数える勤務', type: 'types' },
       { key: 'dayFilter', label: '数える日', type: 'days' },
       STAFF_PARAM,
     ],
     summary: (p, h) => describeStaff(p.staff, h) + 'の' + (describeDays(p.dayFilter) ? describeDays(p.dayFilter) + 'の' : '') + describeTypes(p.types) +
-      'は、' + (p.period === 'month' ? 'その月' : '連続する' + p.days + '日間') + 'に' + p.max + '回まで',
+      'は、' + (p.period === 'month' ? '月' : p.period === 'week' ? '週（' + (p.weekStart === '0' ? '日〜土' : '月〜日') + '）' : '連続する' + p.days + '日間') + 'に' + p.max + '回まで',
     check(v, id, slot, p) {
       if (!matchStaff(p.staff, v.staff(id)) || !matchType(p.types, slot.type) || !matchDay(p.dayFilter, slot.day)) return [];
       const hits = v.list(id).filter((a) => matchType(p.types, a.type) && matchDay(p.dayFilter, a.day));
       if (p.period === 'month') {
         const n = hits.filter((a) => !a.external).length + 1;
         return n > p.max ? ['月の上限' + p.max + '回を超える（' + n + '回目）'] : [];
+      }
+      if (p.period === 'week') {
+        // dayNum 0 = 1970-01-01（木曜）。週の始まりの曜日でそろえる
+        const startOf = (dn) => dn - ((((dn + 4) % 7) - Number(p.weekStart || 1) + 7) % 7);
+        const w = startOf(slot.dayNum);
+        const n = hits.filter((a) => startOf(a.dayNum) === w).length + 1;
+        return n > p.max ? ['週の上限' + p.max + '回を超える（' + n + '回目）'] : [];
       }
       const d = slot.dayNum, N = p.days;
       const nums = hits.map((a) => a.dayNum).filter((x) => x > d - N && x < d + N);
@@ -427,12 +437,14 @@
     levels: ['soft'], defaultLevel: 'soft', defaultWeight: 10,
     params: [
       { key: 'mode', label: '数え方', type: 'select', default: 'perType', options: [{ value: 'perType', label: '勤務の種類ごとにそろえる' }, { value: 'sum', label: '選んだ勤務の合計でそろえる' }] },
+      { key: 'scope', label: 'そろえる期間', type: 'select', default: 'setting', options: [
+        { value: 'month', label: 'その月の回数でそろえる' }, { value: 'setting', label: '基本設定の「累計」に従う（前の月までの回数も含める）' }] },
       { key: 'types', label: '対象の勤務', type: 'types' },
       STAFF_PARAM,
     ],
-    summary: (p, h) => describeStaff(p.staff, h) + 'の' + describeTypes(p.types) + 'の回数を' + (p.mode === 'sum' ? '合計で' : '種類ごとに') + 'そろえる',
-    _load(v, id, types) {
-      const pr = v.prior(id), c = v.count(id);
+    summary: (p, h) => describeStaff(p.staff, h) + 'の' + describeTypes(p.types) + 'の' + (p.scope === 'month' ? '月の' : '') + '回数を' + (p.mode === 'sum' ? '合計で' : '種類ごとに') + 'そろえる',
+    _load(v, id, types, p) {
+      const pr = p && p.scope === 'month' ? {} : v.prior(id), c = v.count(id);
       let n = 0;
       for (const t of types) n += (pr[t] || 0) + (c[t] || 0);
       return n;
@@ -442,15 +454,15 @@
       const people = v.staffList.filter((s) => s.active && matchStaff(p.staff, s));
       if (p.mode === 'sum') {
         const el = people.filter((s) => types.some((t) => s.types && s.types[t]));
-        return sumSqDev(el.map((s) => this._load(v, s.id, types)));
+        return sumSqDev(el.map((s) => this._load(v, s.id, types, p)));
       }
       let pen = 0;
-      for (const t of types) pen += sumSqDev(people.filter((s) => s.types && s.types[t]).map((s) => this._load(v, s.id, [t])));
+      for (const t of types) pen += sumSqDev(people.filter((s) => s.types && s.types[t]).map((s) => this._load(v, s.id, [t], p)));
       return pen;
     },
     pickCost(v, id, slot, p) {
       if (!matchType(p.types, slot.type) || !matchStaff(p.staff, v.staff(id))) return 0;
-      return p.mode === 'sum' ? this._load(v, id, v.activeTypes.filter((t) => matchType(p.types, t))) : this._load(v, id, [slot.type]);
+      return p.mode === 'sum' ? this._load(v, id, v.activeTypes.filter((t) => matchType(p.types, t)), p) : this._load(v, id, [slot.type], p);
     },
   });
 

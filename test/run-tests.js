@@ -73,14 +73,50 @@ test('全枠が埋まり、必須条件違反がない', () => {
   assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error' || i.level === 'warn'), []);
 });
 
-test('回数が均等（区分ごとの差が1以内）', () => {
+test('月の夜勤の回数（平日＋休日）・休日日勤・休日夜勤の回数が均等（差が1以内）', () => {
   const input = baseInput();
   const r = S.generate(input, { seed: 2 });
   const v = S.validate(Object.assign({}, input, { assignments: r.assignments }));
-  for (const t of S.TYPE_IDS) {
-    const c = Object.values(v.counts).map((x) => x[t]);
-    assert.ok(Math.max(...c) - Math.min(...c) <= 1, t + ': ' + c.join(','));
+  const groups = { 夜勤: ['weekdayNight', 'holidayNight'], 休日日勤: ['holidayDay'], 休日夜勤: ['holidayNight'] };
+  for (const [name, types] of Object.entries(groups)) {
+    const c = Object.values(v.counts).map((x) => types.reduce((a, t) => a + x[t], 0));
+    assert.ok(Math.max(...c) - Math.min(...c) <= 1, name + ': ' + c.join(','));
   }
+});
+test('初期の条件: 夜勤は週（月〜日）1回まで・休日日勤は月1回まで', () => {
+  const input = baseInput();
+  const r = S.generate(input, { seed: 3 });
+  assert.strictEqual(r.unfilled.length, 0);
+  const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error').map((i) => i.message), []);
+  const byStaff = {};
+  for (const [k, id] of Object.entries(r.assignments)) (byStaff[id] = byStaff[id] || []).push(k.split('|'));
+  for (const [id, list] of Object.entries(byStaff)) {
+    assert.ok(list.filter(([, t]) => t === 'holidayDay').length <= 1, id + ' 休日日勤');
+    const weeks = {};
+    for (const [d, t] of list) {
+      if (t === 'holidayDay') continue;
+      const dn = S.toDayNum(d), w = dn - ((((dn + 4) % 7) - 1 + 7) % 7);
+      weeks[w] = (weeks[w] || 0) + 1;
+      assert.ok(weeks[w] <= 1, id + ' ' + d + ' の週に夜勤2回');
+    }
+  }
+});
+test('週の上限は前月の勤務も数え、手で入れた違反は検出される', () => {
+  // 2026-12-01(火)。前月 11/30(月) に夜勤済みなら、同じ週の 12/2 の夜勤は違反
+  const input = baseInput({ external: [{ date: '2026-11-30', type: 'weekdayNight', staffId: 'p0' }], assignments: { '2026-12-02|weekdayNight': 'p0' } });
+  const v = S.validate(input);
+  assert.ok(v.issues.some((i) => i.level === 'error' && i.message.includes('週の上限')), JSON.stringify(v.issues.filter((i) => i.level !== 'warn')));
+  const ok = S.validate(baseInput({ external: [{ date: '2026-11-29', type: 'holidayNight', staffId: 'p0' }], assignments: { '2026-12-02|weekdayNight': 'p0' } }));
+  assert.ok(!ok.issues.some((i) => i.message.includes('週の上限')));
+});
+test('上限は条件で変えられる（夜勤 週2回・休日日勤 月2回）', () => {
+  const rules = S.defaultRules({}).map((r) => (r.type === 'windowMax' ? Object.assign(r, { params: Object.assign({}, r.params, { max: 2 }) }) : r));
+  const staff = makeStaff(5);
+  const r = S.generate(baseInput({ staff, rules }), { seed: 4 });
+  const v = S.validate(baseInput({ staff, rules, assignments: r.assignments }));
+  assert.ok(Object.values(v.counts).some((c) => c.holidayDay === 2), JSON.stringify(v.counts));
+  assert.ok(!v.issues.some((i) => i.level === 'error' && /週の上限|月の上限/.test(i.message)));
 });
 
 test('不可日・対象外区分・月上限が守られる', () => {
@@ -124,7 +160,10 @@ test('ロックした枠は維持される', () => {
 test('累計回数が少ない人が多めに割り当てられる', () => {
   const priorCounts = {};
   for (let i = 0; i < 10; i++) priorCounts['p' + i] = { weekdayNight: i === 0 ? 0 : 6, holidayDay: 2, holidayNight: 2 };
-  const input = baseInput({ priorCounts });
+  // 「そろえる期間」を基本設定の累計に従う設定にする
+  const rules = S.defaultRules({}).map((r) => (r.type === 'balance' ? Object.assign(r, { params: Object.assign({}, r.params, { scope: 'setting' }) }) : r))
+    .concat([R.createRule('balance', { weight: 10, params: { mode: 'perType', scope: 'setting' } })]);
+  const input = baseInput({ priorCounts, rules });
   const r = S.generate(input, { seed: 7 });
   const v = S.validate(Object.assign({}, input, { assignments: r.assignments }));
   const others = Object.entries(v.counts).filter(([id]) => id !== 'p0').map(([, c]) => c.weekdayNight);

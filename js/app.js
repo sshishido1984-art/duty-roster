@@ -13,7 +13,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 4, settings, departments: [], staff: [], rules: S.defaultRules(settings), months: {} };
+    return { version: 5, settings, departments: [], staff: [], rules: S.defaultRules(settings), months: {} };
   }
 
   let storageOk = true;
@@ -58,8 +58,18 @@
     if (Array.isArray(obj.rules) && (obj.version || 1) < 4 && !st.rules.some((r) => r.type === 'clinicCalendar')) {
       st.rules.unshift(S.defaultRules(st.settings)[0]);
     }
+    // 版5: 回数の初期条件を「月の夜勤・休日日勤の均等化」「夜勤は週1回まで」「休日日勤は月1回まで」に変えた。
+    //      旧版の初期のままの均等化の条件だけを置き換える（利用者が作った条件はそのまま）
+    if (Array.isArray(obj.rules) && (obj.version || 1) < 5) {
+      const isOldDefault = (r) => r.type === 'balance' && ((!r.label && (r.params || {}).mode !== 'sum' && !((r.params || {}).types || []).length) || r.label === '合計回数の均等化');
+      const at = st.rules.findIndex(isOldDefault);
+      if (at >= 0 && !st.rules.some((r) => r.label === '夜勤は週1回まで')) {
+        st.rules = st.rules.filter((r) => !isOldDefault(r));
+        st.rules.splice(Math.min(at, st.rules.length), 0, ...S.shiftCountRules());
+      }
+    }
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
-    st.version = 4;
+    st.version = 5;
     return st;
   }
 
@@ -1191,7 +1201,7 @@
         download('当直表_条件セット.json', JSON.stringify({ kind: 'duty-roster-rules', version: 1, rules: state.rules }, null, 2), 'application/json');
         return;
       case 'rules-reset':
-        if (!confirm('条件を初期状態（掛け持ち禁止・勤務間隔1日・回数の均等化・詰めすぎ防止・希望日・連続勤務6日まで）に戻しますか？\n今の条件はすべて置き換わります。')) return;
+        if (!confirm('条件を初期状態（休日・診療日、掛け持ち禁止・勤務間隔1日・夜勤と休日日勤の月の回数の均等化・夜勤は週1回まで・休日日勤は月1回まで・詰めすぎ防止・希望日・連続勤務6日まで・休日勤務の代休）に戻しますか？\n今の条件はすべて置き換わります。')) return;
         state.rules = S.defaultRules({});
         afterRulesChanged();
         break;
