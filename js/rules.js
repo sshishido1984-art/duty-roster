@@ -482,17 +482,23 @@
   register({
     id: 'wishes',
     name: '希望日を優先',
-    description: '「不可日・希望日」で ○ を付けた日に、できるだけ割り当てます。',
+    description: '「不可日・休み・希望」で ○（希望日: どの勤務でもよい）や 夜（夜勤希望: その日の夜勤に入りたい）を付けた日に、できるだけ割り当てます。夜勤希望の日は、夜勤（日をまたぐ勤務）に入ったときだけ希望どおりとみなします。',
     example: '',
     levels: ['soft'], defaultLevel: 'soft', defaultWeight: 6,
-    params: [],
-    summary: () => '希望日（○）にできるだけ割り当てる',
-    penalty(v) {
+    params: [
+      { key: 'nightBonus', label: '夜勤希望の優先度（○の何倍か）', type: 'number', min: 0, max: 5, default: 1.5, help: '1 = ○ と同じ。大きいほど夜勤希望を優先します' },
+    ],
+    summary: (p) => '希望日（○）・夜勤希望（夜）にできるだけ割り当てる' + (p.nightBonus !== 1 ? '（夜勤希望は ' + p.nightBonus + ' 倍で優先）' : ''),
+    _hit(v, id, a, p) {
+      if (v.wishNight(id).has(a.date) && v.isOvernight(a.type)) return p.nightBonus;
+      return v.wishes(id).has(a.date) ? 1 : 0;
+    },
+    penalty(v, p) {
       let n = 0;
-      for (const s of v.staffList) for (const a of v.monthList(s.id)) if (v.wishes(s.id).has(a.date)) n++;
+      for (const s of v.staffList) for (const a of v.monthList(s.id)) n += this._hit(v, s.id, a, p);
       return -n;
     },
-    pickCost(v, id, slot) { return v.wishes(id).has(slot.date) ? -2 : 0; },
+    pickCost(v, id, slot, p) { return -2 * this._hit(v, id, slot, p); },
   });
 
 

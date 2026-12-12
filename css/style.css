@@ -304,3 +304,10 @@ table.units td, table.units th { padding: 6px 8px; border-bottom: 1px solid var(
 table.units input[type="text"] { width: 10em; }
 table.units tr.inactive { opacity: .55; }
 table.staff select[data-field="dept"] { width: 100%; }
+
+/* 希望の入力パレット */
+.req-palette { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-bottom: .4rem; }
+.req-palette .pal-label { font-size: .85rem; color: var(--ink-2); margin-right: .2rem; }
+.req-palette .pal.active { outline: 2px solid var(--accent); background: var(--accent-soft); }
+.requests td.req.wishNight { background: #e8ecf7; }
+.requests td.req.wishNight button, .mark-wishNight { color: #2f4a8a; }

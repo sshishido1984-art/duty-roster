@@ -160,6 +160,7 @@
    * input = {
    *   year, month, staff, settings, rules, departments: [{id, name}]（部署マスタ。職員の dept はこの id）,
    *   unavailable: {staffId: ['YYYY-MM-DD', ...]}, wishes: {staffId: [...]},
+   *   wishNight: {staffId: [...]}  … 夜勤希望（その日に夜勤＝日をまたぐ勤務に入りたい）,
    *   assignments: {slotKey: staffId}, locks: {slotKey: true},
    *   leave: {staffId: ['YYYY-MM-DD', ...]}  … 「休」（年休など出勤しない日）。前月・翌月分を含めてよい
    *   compOff: {staffId: [{date, auto}]}     … 代休。auto=true は自動で入れたもの（再計算で入れ直す）。前月・翌月分は固定扱い
@@ -215,6 +216,7 @@
     const toSet = (obj, id) => new Set((obj && obj[id]) || []);
     const unavailable = new Map(staff.map((p) => [p.id, toSet(input.unavailable, p.id)]));
     const wishes = new Map(staff.map((p) => [p.id, toSet(input.wishes, p.id)]));
+    const wishNight = new Map(staff.map((p) => [p.id, toSet(input.wishNight, p.id)]));
     const prior = new Map(staff.map((p) => {
       const c = (input.priorCounts && input.priorCounts[p.id]) || {};
       const row = {};
@@ -256,7 +258,7 @@
       compOffAll.set(p.id, all); compOffFixed.set(p.id, fixed);
     }
     return {
-      input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, prior, external, activeTypes,
+      input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, wishNight, prior, external, activeTypes,
       first, last, rangeStart, rangeLen, rangeDays, leave, regular, compOffAll, compOffFixed, times,
       rules, compOffRules, hardChecks: rules.filter((r) => r.level === 'hard' && r.def.check), softChecks: rules.filter((r) => r.level === 'soft' && r.def.check),
     };
@@ -334,6 +336,8 @@
       count: (id) => st.cnt.get(id) || {},
       prior: (id) => ctx.prior.get(id) || {},
       wishes: (id) => ctx.wishes.get(id) || new Set(),
+      /** 夜勤希望の日 */
+      wishNight: (id) => ctx.wishNight.get(id) || new Set(),
       assignedTo: (key) => (has && ignore.has(key) ? undefined : st.assign.get(key)),
       slotsOnDate: (date) => ctx.slotsByDate.get(date) || [],
       // --- 勤務カレンダー・代休 ---

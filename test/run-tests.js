@@ -601,4 +601,23 @@ test('生化学＋血液を合わせて平日の日勤4人以上・病理2人以
   assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error').map((i) => i.message), []);
 });
 
+console.log('夜勤希望');
+test('夜勤希望（夜）の日は、その日の夜勤に入る', () => {
+  const wishNight = { p0: ['2026-12-05'], p1: ['2026-12-09'], p2: ['2026-12-19'], p3: ['2026-12-23'] };
+  const input = baseInput({ wishNight });
+  const r = S.generate(input, { seed: 71 });
+  assert.strictEqual(r.assignments['2026-12-05|holidayNight'], 'p0');
+  assert.strictEqual(r.assignments['2026-12-09|weekdayNight'], 'p1');
+  assert.strictEqual(r.assignments['2026-12-19|holidayNight'], 'p2');
+  assert.strictEqual(r.assignments['2026-12-23|weekdayNight'], 'p3');
+});
+test('夜勤希望の日の休日日勤は、希望どおりとみなさない', () => {
+  // 日勤ではなく夜勤が選ばれることで確認する（複数の乱数で）
+  for (const seed of [72, 73, 74]) {
+    const r = S.generate(baseInput({ wishNight: { p0: ['2026-12-05'] } }), { seed });
+    assert.strictEqual(r.assignments['2026-12-05|holidayNight'], 'p0', 'seed ' + seed);
+    assert.notStrictEqual(r.assignments['2026-12-05|holidayDay'], 'p0', 'seed ' + seed);
+  }
+});
+
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

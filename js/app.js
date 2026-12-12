@@ -78,7 +78,7 @@
     key = key || ym();
     if (!state.months[key]) state.months[key] = {};
     const md = state.months[key];
-    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'leave', 'compOff']) if (!md[f]) md[f] = {};
+    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'wishNight', 'leave', 'compOff']) if (!md[f]) md[f] = {};
     return md;
   }
   function peekMonth(key) { return state.months[key] || null; }
@@ -147,7 +147,7 @@
     }
     return {
       year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, settings: state.settings, rules: state.rules,
-      unavailable: md.unavailable, wishes: md.wishes, assignments: md.assignments, locks: md.locks,
+      unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, assignments: md.assignments, locks: md.locks,
       leave, compOff, external: adj.external, priorCounts: priorCounts(),
     };
   }
@@ -320,7 +320,9 @@
       const r = reasons[p.id] || { hard: [], soft: [] };
       if (r.hard.length) ng.push({ p, r: r.hard }); else if (r.soft.length) soft.push({ p, r: r.soft }); else ok.push({ p });
     }
-    const wish = (id) => ((md.wishes[id] || []).includes(key.split('|')[0]) ? ' ★希望' : '');
+    const [kDate, kType] = key.split('|');
+    const overnight = state.settings.shiftDefs[kType] && state.settings.shiftDefs[kType].end <= state.settings.shiftDefs[kType].start;
+    const wish = (id) => ((md.wishNight[id] || []).includes(kDate) && overnight ? ' ★夜勤希望' : (md.wishes[id] || []).includes(kDate) ? ' ★希望' : '');
     const opt = (p, prefix, suffix) => '<option value="' + esc(p.id) + '"' + (p.id === current ? ' selected' : '') + '>' + prefix + esc(p.name) + suffix + '</option>';
     let opts = '<option value="">— 未割当 —</option>';
     if (ok.length) opts += '<optgroup label="割当可能">' + ok.map(({ p }) => opt(p, '', wish(p.id))).join('') + '</optgroup>';
@@ -550,15 +552,18 @@
   const MARKS = {
     ng: { label: '×', name: '不可日', desc: '夜勤・休日日勤に入れない（平日の日勤はする）' },
     leave: { label: '休', name: '休み', desc: '年休など。出勤せず、夜勤・休日日勤にも入れない' },
-    wish: { label: '○', name: '希望日', desc: 'できるだけ夜勤・休日日勤に入れる' },
+    wish: { label: '○', name: '希望日', desc: 'どの勤務でもよいので、できるだけ夜勤・休日日勤に入れる' },
+    wishNight: { label: '夜', name: '夜勤希望', desc: 'その日の夜勤（入り）にできるだけ入れる' },
     off: { label: '代', name: '代休（手動）', desc: '手で決めた代休。自動作成でも動かさない' },
   };
-  const CYCLE = ['', 'ng', 'leave', 'wish', 'off'];
+  const CYCLE = ['', 'ng', 'leave', 'wish', 'wishNight', 'off'];
+  const MARK_KEYS = ['ng', 'leave', 'wish', 'wishNight', 'off'];
 
   function markOf(md, id, date) {
     if ((md.unavailable[id] || []).includes(date)) return 'ng';
     if ((md.leave[id] || []).includes(date)) return 'leave';
     if ((md.wishes[id] || []).includes(date)) return 'wish';
+    if ((md.wishNight[id] || []).includes(date)) return 'wishNight';
     const c = (md.compOff[id] || []).find((x) => x.date === date);
     if (c) return c.auto ? 'autoOff' : 'off';
     return '';
@@ -569,14 +574,23 @@
     const md = monthData();
     const days = S.buildDays(ui.y, ui.m, calSettings());
     const people = state.staff.filter((p) => p.active);
-    let html = '<p class="hint">マスをクリックするたびに ' + CYCLE.slice(1).map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '（' + MARKS[k].desc + '）').join(' → ') +
-      ' → 空欄 と切り替わります。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休で、クリックすると手動の代休として固定されます。灰色の日は、その人がもともと出勤しない日です。</p>' +
+    const mode = ui.reqMode || 'cycle';
+    const palBtn = (k, label, title) => '<button type="button" class="btn small pal' + (mode === k ? ' active' : '') + '" data-action="req-mode" data-mode="' + k + '" aria-pressed="' + (mode === k) + '" title="' + esc(title) + '">' + label + '</button>';
+    let html = '<section class="toolbar req-palette"><span class="pal-label">入力する印:</span>' +
+      palBtn('cycle', '順に切り替え', 'クリックするたびに ' + CYCLE.slice(1).map((k) => MARKS[k].label).join(' → ') + ' → 空欄') +
+      MARK_KEYS.map((k) => palBtn(k, '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name, MARKS[k].desc)).join('') +
+      palBtn('clear', '消す', '印を消す') + '</section>' +
+      '<p class="hint">' + (mode === 'cycle'
+        ? 'マスをクリックするたびに ' + CYCLE.slice(1).map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b>').join(' → ') + ' → 空欄 と切り替わります。上のボタンで印を選ぶと、クリックしたマスにその印を入れます（同じ印をもう一度押すと消えます）。'
+        : mode === 'clear' ? 'クリックしたマスの印を消します。' : 'クリックしたマスに <b class="mark-' + mode + '">' + MARKS[mode].label + '</b> ' + MARKS[mode].name + '（' + MARKS[mode].desc + '）を入れます。同じマスをもう一度押すと消えます。') +
+      ' ' + MARK_KEYS.map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '＝' + MARKS[k].desc).join('／') +
+      '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>×</th><th>休</th><th>○</th><th>代</th></tr></thead><tbody>';
+      '<th>×</th><th>休</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
-      const cnt = { ng: 0, leave: 0, wish: 0, off: 0 };
+      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
       html += '<tr><th class="sticky">' + esc(p.name) + '</th>' + days.map((d) => {
         const v = markOf(md, p.id, d.date);
         if (v) cnt[v === 'autoOff' ? 'off' : v]++;
@@ -584,19 +598,20 @@
         const label = v === 'autoOff' ? '代' : v ? MARKS[v].label : '';
         return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + '"><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
           esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '')) + '">' + label + '</button></td>';
-      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.off + '</td></tr>';
+      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.wishNight + '</td><td class="num">' + cnt.off + '</td></tr>';
     }
     return html + '</tbody></table></div>';
   }
 
   function setMark(md, id, date, mark) {
     const rm = (obj) => { obj[id] = (obj[id] || []).filter((d) => d !== date); };
-    rm(md.unavailable); rm(md.leave); rm(md.wishes);
+    rm(md.unavailable); rm(md.leave); rm(md.wishes); rm(md.wishNight);
     md.compOff[id] = (md.compOff[id] || []).filter((c) => c.date !== date);
     const add = (obj) => { obj[id] = (obj[id] || []).concat(date).sort(); };
     if (mark === 'ng') add(md.unavailable);
     if (mark === 'leave') add(md.leave);
     if (mark === 'wish') add(md.wishes);
+    if (mark === 'wishNight') add(md.wishNight);
     if (mark === 'off') md.compOff[id] = md.compOff[id].concat({ date, auto: false }).sort((a, b) => (a.date < b.date ? -1 : 1));
     if (!md.compOff[id].length) delete md.compOff[id];
   }
@@ -604,7 +619,11 @@
   function toggleRequest(id, date) {
     const md = monthData();
     const cur = markOf(md, id, date);
-    const nextMark = cur === 'autoOff' ? 'off' : CYCLE[(CYCLE.indexOf(cur) + 1) % CYCLE.length];
+    const mode = ui.reqMode || 'cycle';
+    let nextMark;
+    if (mode === 'cycle') nextMark = cur === 'autoOff' ? 'off' : CYCLE[(CYCLE.indexOf(cur) + 1) % CYCLE.length];
+    else if (mode === 'clear') nextMark = '';
+    else nextMark = cur === mode ? '' : mode; // 同じ印をもう一度押すと消す
     setMark(md, id, date, nextMark);
     if (hasCompOffRule()) refreshCompOff();
     save();
@@ -1071,6 +1090,7 @@
       case 'export-personal-csv': download('個人別勤務表_' + ym() + '.csv', personalCsv(), 'text/csv'); return;
       case 'print-personal': printPersonal(); return;
       case 'toggle-req': toggleRequest(b.dataset.staff, b.dataset.date); return;
+      case 'req-mode': ui.reqMode = b.dataset.mode; break;
       case 'add-staff': {
         const n = addStaff(document.getElementById('new-staff').value.split(/\r?\n/));
         toast(n ? n + '名追加しました' : '名前を入力してください');
