@@ -317,3 +317,4 @@ table.staff select[data-field="dept"] { width: 100%; }
 .sample-n { display: inline-flex; align-items: center; gap: .3rem; }
 .sample-n input { width: 4.5em; }
 .empty .empty-sample { display: flex; justify-content: center; margin-top: .8rem; }
+.app-version { margin-left: .5rem; font-size: .75rem; color: var(--ink-2); opacity: .8; }
