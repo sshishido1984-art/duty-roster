@@ -250,7 +250,29 @@
   /** サンプル職員の人数を入れて追加する入力欄（人数は前回の値を覚えておく） */
   function sampleControl() {
     return '<label class="sample-n">サンプル職員を <input type="number" id="sample-n" class="num-input" min="1" max="100" value="' + (ui.sampleN || 10) + '" aria-label="サンプル職員の人数"> 名</label> ' +
+      '<label class="check-inline"><input type="checkbox" id="sample-assign"' + (ui.sampleAssign === false ? '' : ' checked') + '> 部署・雇用区分も自動で振り分ける</label> ' +
       '<button type="button" class="btn" data-action="add-sample">追加して試す</button>';
+  }
+  const SAMPLE_DEPTS = ['病理', '生理', '生化学', '血液', '輸血'];
+  /**
+   * 試用のため、部署・雇用区分が未設定の職員に自動で振り分ける。
+   * 一覧が空なら、部署は 病理・生理・生化学・血液・輸血、雇用区分は 正職員・嘱託職員・パート職員・臨時職員 を作る。
+   * 部署は一覧の順に均等に、雇用区分は10人に8人を正職員、1人を嘱託職員、1人をパート職員にする。戻り値: 振り分けた人数
+   */
+  function autoAssignSample(list) {
+    if (!state.departments.length) SAMPLE_DEPTS.forEach(findOrAddDept);
+    if (!state.empTypes.length) EMP_PRESET.forEach(findOrAddEmpType);
+    const depts = state.departments, emps = state.empTypes;
+    const byName = (n) => (emps.find((e) => e.name === n) || emps[0]).id;
+    const regular = byName('正職員'), shokutaku = byName('嘱託職員'), part = byName('パート職員');
+    let changed = 0, di = state.staff.filter((p) => p.dept && deptById(p.dept)).length, ei = state.staff.filter((p) => p.empType && empTypeById(p.empType)).length;
+    for (const p of list) {
+      let c = false;
+      if (!p.dept || !deptById(p.dept)) { p.dept = depts[di++ % depts.length].id; c = true; }
+      if (!p.empType || !empTypeById(p.empType)) { const k = ei++ % 10; p.empType = k === 3 ? shokutaku : k === 6 ? part : regular; c = true; }
+      if (c) changed++;
+    }
+    return changed;
   }
   /** 既存の名前と重ならないサンプル名（技師A〜Z、27人目からは 技師27 のように番号） */
   function sampleNames(n) {
@@ -915,7 +937,9 @@
       '<p class="hint sample-hint">動作を試すだけなら、人数を決めてサンプル職員（技師A、技師B…）をまとめて追加できます（あとで削除できます）。</p><div class="sample-row">' + sampleControl() + '</div></section>';
     html += renderEmpTypes();
     if (state.staff.length === 0) return html + '<p class="hint">登録済みの職員はいません。</p>';
+    const unsetN = state.staff.filter((p) => !p.dept || !deptById(p.dept) || !p.empType || !empTypeById(p.empType)).length;
     html += '<section class="card wide"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
+      (unsetN ? '<p class="hint">部署・雇用区分が未設定の職員が ' + unsetN + '名います。 <button type="button" class="btn small" data-action="auto-assign">試用向けに自動で振り分ける</button></p>' : '') +
       '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
       '<b>出勤曜日</b>は連続勤務の計算に使います（祝日・施設休日は自動で休みになります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
@@ -1134,8 +1158,20 @@
         const el = document.getElementById('sample-n');
         const n = Math.max(1, Math.min(100, Math.round(Number(el && el.value)) || 10));
         ui.sampleN = n;
+        const chk = document.getElementById('sample-assign');
+        ui.sampleAssign = chk ? chk.checked : true;
+        const before = state.staff.length;
         addStaff(sampleNames(n));
-        toast('サンプル職員を' + n + '名追加しました');
+        if (ui.sampleAssign) { autoAssignSample(state.staff.slice(before)); save(); }
+        toast('サンプル職員を' + n + '名追加しました' + (ui.sampleAssign ? '（部署・雇用区分も振り分けました）' : ''));
+        break;
+      }
+      case 'auto-assign': {
+        const targets = state.staff.filter((p) => !p.dept || !deptById(p.dept) || !p.empType || !empTypeById(p.empType));
+        if (!targets.length) { toast('部署・雇用区分が未設定の職員はいません'); return; }
+        if (!confirm('部署または雇用区分が未設定の職員 ' + targets.length + '名に、自動で振り分けます（試用向け）。\n設定済みの項目は変えません。よろしいですか？')) return;
+        const n = autoAssignSample(targets);
+        save(); toast(n + '名に振り分けました');
         break;
       }
       case 'generate': generateNow(); return;
