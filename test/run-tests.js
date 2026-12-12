@@ -679,4 +679,32 @@ test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に�
   }
 });
 
+console.log('出勤曜日');
+test('出勤曜日にない日（土日祝）には当直を入れない。祝(7)は祝日の判定', () => {
+  const ALL = [1, 2, 3, 4, 5, 6, 0, 7];
+  // 12/23 を施設の休日（祝として扱う）にして、祝(7)の判定も確かめる
+  const staff = makeStaff(12, (i) => ({ workDows: i < 3 ? [1, 2, 3, 4, 5] : i === 3 ? [1, 2, 3, 4, 5, 6, 0] : ALL }));
+  const rules = S.defaultRules({});
+  rules[0].params.offDates = [{ date: '2026-12-23', name: '創立記念日' }];
+  const input = baseInput({ staff, rules });
+  const r = S.generate(input, { seed: 91 });
+  for (const [k, id] of Object.entries(r.assignments)) {
+    const date = k.split('|')[0];
+    const dow = new Date(date + 'T00:00:00Z').getUTCDay();
+    if (['p0', 'p1', 'p2'].includes(id)) assert.ok(dow >= 1 && dow <= 5 && date !== '2026-12-23', k + ' ' + id);
+    if (id === 'p3') assert.ok(date !== '2026-12-23', k + ' ' + id);
+  }
+  assert.ok(Object.values(r.assignments).filter((x) => ['p0', 'p1', 'p2'].includes(x)).length > 0, '月〜金の職員も平日夜勤には入る');
+  // 手で入れたときは理由つきで知らせる
+  const a = Object.assign({}, r.assignments, { '2026-12-05|holidayNight': 'p0', '2026-12-23|holidayNight': 'p3' });
+  const v = S.validate(Object.assign({}, input, { assignments: a, compOff: r.compOff }));
+  const msgs = JSON.stringify(v);
+  assert.ok(msgs.includes('出勤日以外（土曜）'), msgs.slice(0, 300));
+  assert.ok(msgs.includes('出勤日以外（祝日）'));
+});
+test('出勤曜日が未設定（旧データ）の職員は、これまでどおり制限しない', () => {
+  const r = S.generate(baseInput(), { seed: 92 });
+  assert.strictEqual(Object.values(r.assignments).filter((x) => !x).length, 0);
+});
+
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

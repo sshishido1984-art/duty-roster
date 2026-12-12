@@ -432,6 +432,14 @@
     if (ctx.unavailable.get(staffId).has(slot.date)) add('不可日');
     if (ctx.leave.get(staffId).has(slot.date)) add('休み（年休など）');
     if ((st.compOff.get(staffId) || new Set()).has(slot.dayNum)) add('代休日');
+    // 出勤曜日（職員設定）: 勤務の始まる日が出勤日でなければ入れない。祝日・施設の休日は「祝」(7) で判定
+    if (Array.isArray(p.workDows)) {
+      const d = ctx.rangeDays[slot.dayNum - ctx.rangeStart];
+      if (d) {
+        const key = d.isHoliday && (d.national || d.custom) ? 7 : d.dow;
+        if (!p.workDows.map(Number).includes(key)) add('出勤日以外（' + (key === 7 ? '祝日' : DOW_JA[d.dow] + '曜') + '）');
+      }
+    }
     // 勤務時間の重なり（夜勤明けの朝と休日日勤、休日日勤と同じ日の夜勤 など。1人では物理的に入れない）
     const t = ctx.times[slot.type];
     const s0 = slot.dayNum * 1440 + t.start, e0 = slot.dayNum * 1440 + t.end;

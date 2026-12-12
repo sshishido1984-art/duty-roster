@@ -9,11 +9,14 @@
   const TYPE_LABEL = R.TYPE_LABEL; // 設定の「勤務の名前」で書き換わる
   const DOW = S.DOW_JA;
   const DEFAULT_WORK_DOWS = [1, 2, 3, 4, 5];
+  const ALL_WORK_DOWS = [1, 2, 3, 4, 5, 6, 0, 7]; // 7 = 祝日・施設の休日
+  const DOW_ORDER = [1, 2, 3, 4, 5, 6, 0, 7];
+  const dowLabel = (d) => d === 7 ? '祝' : DOW[d];
 
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 5, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {} };
+    return { version: 6, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {} };
   }
 
   let storageOk = true;
@@ -74,8 +77,21 @@
         st.rules.splice(Math.min(at, st.rules.length), 0, ...S.shiftCountRules());
       }
     }
+    // 版6: 出勤曜日を当直の対象日にも使うようにした（祝 = 7 を追加）。全職員 月〜金、正職員だけ土日祝も出勤日にする。
+    //      雇用区分が未設定の職員は、これまでどおり休日の当直に入れるよう土日祝も出勤日にする
+    if ((obj.version || 1) < 6) {
+      const regularIds = new Set();
+      for (const d of st.empTypes) {
+        if (isRegularEmp(d.name)) { d.workDows = [...new Set([...(d.workDows || []), ...ALL_WORK_DOWS])].sort(); regularIds.add(d.id); }
+        else if (!Array.isArray(d.workDows) || !d.workDows.length) d.workDows = DEFAULT_WORK_DOWS.slice();
+      }
+      const known = new Set(st.empTypes.map((d) => d.id));
+      for (const p of st.staff) {
+        if (regularIds.has(p.empType) || !p.empType || !known.has(p.empType)) p.workDows = [...new Set([...p.workDows, 6, 0, 7])].sort();
+      }
+    }
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
-    st.version = 5;
+    st.version = 6;
     return st;
   }
 
@@ -113,8 +129,9 @@
   }
   function empTypeById(id) { return (state.empTypes || []).find((d) => d.id === id); }
   function empTypeName(id) { const d = empTypeById(id); return d ? d.name : '（削除済みの区分）'; }
-  /** 区分名から既定の出勤曜日を決める: 正職員・正規職員は月〜金、それ以外は指定なし（職員ごとに設定） */
-  function defaultEmpDows(name) { return /^正(規)?職員$/.test(String(name).trim()) ? [1, 2, 3, 4, 5] : null; }
+  /** 区分名から既定の出勤曜日を決める: 全職員 月〜金、正職員・正規職員だけ土日祝も */
+  function isRegularEmp(name) { return /^正(規)?職員$/.test(String(name || '').trim()); }
+  function defaultEmpDows(name) { return isRegularEmp(name) ? ALL_WORK_DOWS.slice() : DEFAULT_WORK_DOWS.slice(); }
   function findOrAddEmpType(name) {
     const n = String(name || '').trim();
     if (!n) return '';
@@ -990,7 +1007,7 @@
     html += '<section class="card wide"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
       (unsetN ? '<p class="hint">部署・雇用区分が未設定の職員が ' + unsetN + '名います。 <button type="button" class="btn small" data-action="auto-assign">試用向けに自動で振り分ける</button></p>' : '') +
       '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
-      '<b>出勤曜日</b>は連続勤務の計算に使います（祝日・施設休日は自動で休みになります）。</p>' +
+      '<b>出勤曜日</b>: チェックのない日には当直（夜勤・休日日勤）を入れません（勤務の始まる日で判定。「祝」は祝日・施設の休日）。平日の通常勤務と連続勤務の計算にも使います。既定は全職員 月〜金、正職員だけ土日祝も出勤日です（雇用区分を選ぶと区分の既定が入ります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
       '<th>月上限</th><th>部署</th><th>雇用区分</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
     state.staff.forEach((p, idx) => {
@@ -1002,7 +1019,7 @@
         '<td>' + deptSelect(p) + '</td>' +
         '<td>' + empTypeSelect(p) + '</td>' +
         '<td><input type="text" class="tags-input" value="' + esc((p.tags || []).join('、')) + '" data-field="tags" data-staff="' + esc(p.id) + '" placeholder="新人、細胞診" aria-label="タグ"></td>' +
-        '<td class="nowrap dows">' + [1, 2, 3, 4, 5, 6, 0].map((d) => '<label title="' + DOW[d] + '曜"><input type="checkbox" data-field="dow" data-dow="' + d + '" data-staff="' + esc(p.id) + '"' + (dows.includes(d) ? ' checked' : '') + '>' + DOW[d] + '</label>').join('') + '</td>' +
+        '<td class="nowrap dows">' + DOW_ORDER.map((d) => '<label title="' + (d === 7 ? '祝日・施設の休日' : DOW[d] + '曜') + '"><input type="checkbox" data-field="dow" data-dow="' + d + '" data-staff="' + esc(p.id) + '"' + (dows.includes(d) ? ' checked' : '') + '>' + dowLabel(d) + '</label>').join('') + '</td>' +
         '<td class="center"><input type="checkbox" data-field="active" data-staff="' + esc(p.id) + '"' + (p.active ? ' checked' : '') + ' aria-label="在籍"></td>' +
         '<td class="nowrap"><button type="button" class="btn small ghost" data-action="move-staff" data-dir="-1" data-staff="' + esc(p.id) + '"' + (idx === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
         '<button type="button" class="btn small ghost" data-action="move-staff" data-dir="1" data-staff="' + esc(p.id) + '"' + (idx === state.staff.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
@@ -1017,7 +1034,7 @@
     for (const line of list) {
       const [name, dept, emp] = line.split(/\s*[\t,，]\s*/);
       if (!name) continue;
-      state.staff.push({ id: uid(), name, active: true, maxPerMonth: null, types: { weekdayNight: true, holidayDay: true, holidayNight: true }, tags: [], workDows: DEFAULT_WORK_DOWS.slice(), dept: findOrAddDept(dept), empType: findOrAddEmpType(emp) });
+      state.staff.push({ id: uid(), name, active: true, maxPerMonth: null, types: { weekdayNight: true, holidayDay: true, holidayNight: true }, tags: [], workDows: ALL_WORK_DOWS.slice(), dept: findOrAddDept(dept), empType: findOrAddEmpType(emp) });
       applyEmpDows(state.staff[state.staff.length - 1]);
     }
     save();
@@ -1039,10 +1056,10 @@
       '<button type="button" class="btn primary small" data-action="add-emptype">追加</button> ' +
       '<button type="button" class="btn small" data-action="preset-emptype">よく使う区分（' + EMP_PRESET.join('・') + '）を入れる</button></div>';
     if (list.length) {
-      html += '<p class="hint"><b>出勤曜日の既定</b>: チェックした曜日が、その区分を選んだ職員の出勤曜日に自動で入ります（正職員は月〜金）。何もチェックしなければ「指定なし」で、職員ごとに設定します。既定を変えたら「この区分の職員に反映」で、登録済みの職員にもまとめて反映できます。</p>' +
+      html += '<p class="hint"><b>出勤曜日の既定</b>: チェックした曜日が、その区分を選んだ職員の出勤曜日に自動で入ります（既定: 正職員は月〜金＋土日祝、それ以外の区分は月〜金）。何もチェックしなければ「指定なし」で、職員ごとに設定します。既定を変えたら「この区分の職員に反映」で、登録済みの職員にもまとめて反映できます。</p>' +
         '<table class="depts emptypes"><thead><tr><th>区分名</th><th>出勤曜日の既定</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
         '<tr><td><input type="text" value="' + esc(d.name) + '" data-emp-field="name" data-emp="' + esc(d.id) + '" aria-label="区分名"></td>' +
-        '<td class="nowrap dows">' + [1, 2, 3, 4, 5, 6, 0].map((w) => '<label title="' + DOW[w] + '曜"><input type="checkbox" data-emp-field="dow" data-dow="' + w + '" data-emp="' + esc(d.id) + '"' + ((d.workDows || []).includes(w) ? ' checked' : '') + '>' + DOW[w] + '</label>').join('') +
+        '<td class="nowrap dows">' + DOW_ORDER.map((w) => '<label title="' + (w === 7 ? '祝日・施設の休日' : DOW[w] + '曜') + '"><input type="checkbox" data-emp-field="dow" data-dow="' + w + '" data-emp="' + esc(d.id) + '"' + ((d.workDows || []).includes(w) ? ' checked' : '') + '>' + dowLabel(w) + '</label>').join('') +
           (Array.isArray(d.workDows) && d.workDows.length ? '' : ' <small class="hint">指定なし</small>') + '</td>' +
         '<td class="num">' + count(d.id) + '名' + (count(d.id) && Array.isArray(d.workDows) && d.workDows.length ? ' <button type="button" class="btn small" data-action="apply-emp-dows" data-emp="' + esc(d.id) + '">この区分の職員に反映</button>' : '') + '</td>' +
         '<td class="nowrap"><button type="button" class="btn small ghost" data-action="move-emptype" data-dir="-1" data-emp="' + esc(d.id) + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
@@ -1269,7 +1286,7 @@
         const d = empTypeById(b.dataset.emp);
         if (!d || !Array.isArray(d.workDows) || !d.workDows.length) return;
         const targets = state.staff.filter((p) => p.empType === d.id);
-        const label = [1, 2, 3, 4, 5, 6, 0].filter((w) => d.workDows.includes(w)).map((w) => DOW[w]).join('・');
+        const label = DOW_ORDER.filter((w) => d.workDows.includes(w)).map(dowLabel).join('・');
         if (!confirm('「' + d.name + '」の職員 ' + targets.length + '名の出勤曜日を「' + label + '」にします。よろしいですか？')) return;
         targets.forEach(applyEmpDows);
         if (hasCompOffRule()) refreshCompOff();
