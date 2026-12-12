@@ -260,6 +260,9 @@ dialog#rule-dialog::backdrop { background: rgba(31, 42, 46, .45); }
 .personal td.c-off { background: #efeee9; }
 .personal td.num { font-size: .82rem; color: var(--ink-2); padding: 0 .4rem; }
 .personal tfoot th, .personal tfoot td { background: #faf9f6; font-size: .8rem; }
+.personal tfoot td.short { background: var(--error-bg); color: var(--error); font-weight: 700; }
+.personal tfoot td.muted { color: #b9bdbd; }
+.personal tfoot small { color: var(--ink-2); font-weight: 400; }
 .ake-cell { font-size: .8rem; }
 .tag-ake { display: inline-block; background: #dfe6f3; color: #2c3e66; border-radius: 4px; padding: 0 .35rem; margin: 1px 2px 1px 0; }
 .roster .col-ake { width: 7rem; }

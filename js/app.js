@@ -454,10 +454,11 @@
     let html = '<section class="toolbar"><div class="legend">' +
       ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => '<span class="lg"><b class="code c-' + k + '">' + C[k].mark + '</b>' + esc(C[k].name) + (C[k].time ? ' <small>' + esc(C[k].time) + '</small>' : '') + '</span>').join('') +
       '</div><span class="spacer"></span><button type="button" class="btn" data-action="export-personal-csv">CSV出力</button><button type="button" class="btn" data-action="print-personal">印刷</button></section>' +
-      '<p class="hint">夜勤は「入」の日の' + esc(C.nightIn.time) + 'から、「明」の日の' + esc(C.ake.time.replace('〜', '')) + 'までです。休日の欄の「日」は休日日勤です。下の「日勤の人数」は、その日に日勤（休日日勤を含む）で出勤している人数です。</p>' +
+      '<p class="hint">夜勤は「入」の日の' + esc(C.nightIn.time) + 'から、「明」の日の' + esc(C.ake.time.replace('〜', '')) + 'までで、<b>夜勤1回＝入りと明けの2日の勤務</b>として出勤日数に数えます。休日の欄の「日」は休日日勤です。' +
+      '下の行は、その日に日勤（休日日勤を含む）で出勤している人数です。「日勤の必要人数」の条件を設定すると部門ごとの行が加わり、必要人数を下回る日が赤くなります。</p>' +
       '<div class="table-wrap"><table class="personal"><thead><tr><th class="sticky">職員</th>' +
       ps.days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>出勤<br>日数</th><th>夜勤</th><th>休日<br>日勤</th><th>代休</th><th>休</th></tr></thead><tbody>';
+      '<th>出勤<br>日数</th><th>夜勤<br><small>回</small></th><th>休日<br>日勤</th><th>代休</th><th>休</th></tr></thead><tbody>';
     const dayCount = ps.days.map(() => 0);
     for (const r of people) {
       html += '<tr><th class="sticky">' + esc(staffName(r.staffId)) + '</th>' + r.cells.map((c, i) => {
@@ -470,7 +471,19 @@
       }).join('') +
         '<td class="num">' + r.totals.workDays + '</td><td class="num">' + r.totals.nightIn + '</td><td class="num">' + r.totals.holidayDay + '</td><td class="num">' + r.totals.compOff + '</td><td class="num">' + r.totals.leave + '</td></tr>';
     }
-    html += '</tbody><tfoot><tr><th class="sticky">日勤の人数</th>' + dayCount.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + '">' + n + '</td>').join('') + '<td colspan="5"></td></tr></tfoot></table></div>';
+    html += '</tbody><tfoot><tr><th class="sticky">日勤の人数（全体）</th>' + dayCount.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + '">' + n + '</td>').join('') + '<td colspan="5"></td></tr>';
+    // 「日勤の必要人数」の条件ごとに、対象部門の人数と不足を表示
+    for (const rule of state.rules.filter((r) => r.enabled !== false && r.type === 'dayStaffMin')) {
+      const p = R.fillParams(R.get('dayStaffMin'), rule.params);
+      const members = people.filter((row) => { const st = staffById(row.staffId); return st && R.matchStaff(p.staff, st); });
+      html += '<tr class="dept-row"><th class="sticky" title="' + esc(R.summarize(rule, H_NAMES)) + '">' + esc(R.describeStaff(p.staff, H_NAMES).replace(/^タグ「(.+)」の職員$/, '$1')) + ' <small>必要' + p.min + '</small></th>' +
+        ps.days.map((d, i) => {
+          const n = members.filter((row) => row.cells[i].codes.some((c) => c === 'day' || c === 'holidayDay')).length;
+          const target = R.matchDay(p.dayFilter, d);
+          return '<td class="num ' + dayClass(d) + (target && n < p.min ? ' short' : '') + (target ? '' : ' muted') + '">' + n + '</td>';
+        }).join('') + '<td colspan="5"></td></tr>';
+    }
+    html += '</tfoot></table></div>';
     return html;
   }
 
@@ -575,9 +588,13 @@
   }
 
   // ---------------- 条件 ----------------
-  function ruleGroup(def) { return def.target === 'compOff' || def.id === 'consecutiveWork' ? 'compOff' : 'duty'; }
+  function ruleGroup(def) {
+    if (def.id === 'dayStaffMin') return 'staffing';
+    return def.target === 'compOff' || def.id === 'consecutiveWork' ? 'compOff' : 'duty';
+  }
   const GROUPS = [
     { id: 'duty', title: '夜勤・休日日勤の条件', hint: '誰をどの枠に入れるかの条件です。' },
+    { id: 'staffing', title: '日勤の必要人数（部門ごと）', hint: '部門は職員のタグで表します（「職員」タブでタグに部門名を入れてください）。部門ごと・曜日ごとに条件を分けて何個でも設定できます。夜勤の入り・明けと代休はこの人数を下回らないように入れます。休みの入力で下回る日はチェック結果に出ます。' },
     { id: 'compOff', title: '連続勤務と代休の条件', hint: '連続勤務の上限を超えたときに入れる代休の条件です。代休は「必須」の条件をすべて満たす日から選び、「努力目標」はなるべく満たします。' },
   ];
 
@@ -788,7 +805,7 @@
       '<div><button type="button" class="btn primary" data-action="add-staff">追加</button></div></section>';
     if (state.staff.length === 0) return html + '<p class="hint">登録済みの職員はいません。</p>';
     html += '<section class="card wide"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
-      '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 新人、細胞診）。' +
+      '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
       '<b>出勤曜日</b>は連続勤務の計算に使います（祝日・施設休日は自動で休みになります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
       '<th>月上限</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';

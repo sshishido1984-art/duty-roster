@@ -185,7 +185,8 @@
     const activeTypes = TYPE_IDS.filter((t) => settings.enabledTypes[t] && slots.some((s) => s.type === t));
     const allRules = compileRules(input.rules || defaultRules(settings));
     const rules = allRules.filter((r) => r.target === 'duty');
-    const compOffRules = allRules.filter((r) => r.target === 'compOff');
+    // 代休の条件 = 代休専用の種類 ＋ 当直側の種類でも代休の判定を持つもの（日勤の必要人数など）
+    const compOffRules = allRules.filter((r) => r.target === 'compOff' || r.def.checkCompOff || r.def.costCompOff);
 
     // 勤務カレンダー: 今月の前後14日を含めて、職員ごとの「通常の出勤日」を持つ
     const first = toDayNum(days[0].date), last = toDayNum(days[days.length - 1].date);
@@ -289,6 +290,25 @@
       inMonth: (run) => run.end >= ctx.first && run.start <= ctx.last,
       monthFirst: ctx.first, monthLast: ctx.last,
       isOvernight: (type) => !!(ctx.times[type] && ctx.times[type].overnight),
+      /**
+       * その日（dayNum）の日中に勤務しているか（日勤の人数の判定用）。
+       * 平日の通常勤務（休・代休・夜勤入り・夜勤明けを除く）または、日をまたがない勤務（休日日勤）がある日。
+       */
+      onDayShift: (id, dn) => {
+        const i = dn - ctx.rangeStart;
+        const base = ctx.regular.get(id);
+        if (!base || i < 0 || i >= ctx.rangeLen) return false;
+        let nightIn = false, ake = false, dayDuty = false;
+        for (const a of st.byStaff.get(id) || []) {
+          if (has && ignore.has(a.key)) continue;
+          const t = ctx.times[a.type];
+          if (a.dayNum === dn) { if (t.overnight) nightIn = true; else dayDuty = true; }
+          else if (a.dayNum === dn - 1 && t.overnight) ake = true;
+        }
+        if (dayDuty) return true;
+        if (!base[i] || ake || (nightIn && !ctx.settings.nightStartDayWork)) return false;
+        return !(st.compOff.get(id) || new Set()).has(dn);
+      },
       /** 連続勤務の区間 [{start,end,len}]（dayNum）。p.countTypes / p.countPostNight に従う。extraSlot を足して判定もできる */
       workRuns: (id, p, extraSlot) => {
         const base = ctx.regular.get(id);
@@ -549,7 +569,7 @@
             skipped.add(run.start + ':' + run.end);
             const inMonthOnlyOutside = run.end < ctx.first || run.start > ctx.last;
             notes.push({
-              staffId: p.id, ruleId: r.id, ruleName: r.name,
+              staffId: p.id, ruleId: r.id, ruleName: r.name, crossMonth: inMonthOnlyOutside || run.end > ctx.last,
               message: p.name + 'さん ' + Number(fromDayNum(run.start).slice(5, 7)) + '/' + Number(fromDayNum(run.start).slice(8)) + '〜' +
                 Number(fromDayNum(run.end).slice(5, 7)) + '/' + Number(fromDayNum(run.end).slice(8)) + '（' + run.len + '日連続）: ' +
                 (inMonthOnlyOutside ? '今月の外の区間です' : run.end > ctx.last ? '今月内に置ける日がないため、翌月の当直表を作るときに翌月の日へ代休が入ります' : '代休の条件を満たす日が今月内にありません'),
@@ -626,7 +646,13 @@
         }
         if (pick !== null) assign(ctx, st, slot, pick);
       }
-      const score = improve(ctx, st, freeSlots, opts.passes);
+      let score = improve(ctx, st, freeSlots, opts.passes);
+      // 代休まで入れてみて、代休を置けない連続勤務が残る案は不利にする（今月内で解消できるはずの区間のみ）
+      if (ctx.rules.some((r) => r.def.compOffDemand)) {
+        const trial = cloneState(st);
+        const notes = placeCompOffs(ctx, trial);
+        score += notes.filter((n) => !n.crossMonth).length * W.HARD_FINAL;
+      }
       if (!best || score < best.score) best = { st, score };
     }
 

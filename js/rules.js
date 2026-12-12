@@ -602,6 +602,66 @@
     },
   });
 
+
+  // =====================================================================
+  // 日勤の必要人数（部門ごと）
+  // =====================================================================
+
+  register({
+    id: 'dayStaffMin',
+    name: '日勤の必要人数',
+    description: '部門（タグ）ごとに、日中に勤務している人の最低人数を決めます。夜勤の入り・明け、代休、休みで日勤が足りなくなる日を避けます。夜勤の割当と代休の振り分けの両方で守ります。',
+    example: '病理は平日の日勤に2人以上／生化学は平日3人以上・土曜は1人以上',
+    levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 8,
+    params: [
+      { key: 'staff', label: '部門（数える職員）', type: 'staff', default: { mode: 'tags', tags: [], ids: [] } },
+      { key: 'min', label: '必要人数', type: 'int', min: 1, max: 50, default: 1 },
+      { key: 'dayFilter', label: '対象の日', type: 'days', default: { kind: 'weekday', dows: [] } },
+    ],
+    summary: (p, h) => (describeDays(p.dayFilter) || '毎日') + 'は、' + describeStaff(p.staff, h) + 'の日勤を' + p.min + '人以上にする',
+    _present(v, p, dn, excludeId) {
+      let n = 0;
+      for (const s of v.staffList) {
+        if (s.id === excludeId || !s.active || !matchStaff(p.staff, s)) continue;
+        if (v.onDayShift(s.id, dn)) n++;
+      }
+      return n;
+    },
+    _short(v, p, dn, id) {
+      // id がその日の日勤から抜けたときに不足するか（もともと日勤でなければ影響なし）
+      if (dn < v.monthFirst || dn > v.monthLast) return false;
+      if (!matchDay(p.dayFilter, v.dayInfo(v.dateOf(dn)))) return false;
+      if (!v.onDayShift(id, dn)) return false;
+      return this._present(v, p, dn, id) < p.min;
+    },
+    check(v, id, slot, p) {
+      if (!matchStaff(p.staff, v.staff(id)) || !v.isOvernight(slot.type)) return [];
+      const lost = v.ctx.settings.nightStartDayWork ? [slot.dayNum + 1] : [slot.dayNum, slot.dayNum + 1];
+      for (const dn of lost) {
+        if (this._short(v, p, dn, id)) return [md(v.dateOf(dn)) + 'の日勤（' + describeStaff(p.staff, v) + '）が' + p.min + '人を下回る'];
+      }
+      return [];
+    },
+    checkInValidate: false,
+    checkCompOff(v, id, date, p) {
+      if (!matchStaff(p.staff, v.staff(id))) return [];
+      return this._short(v, p, v.dayNum(date), id) ? ['この日の日勤（' + describeStaff(p.staff, v) + '）が' + p.min + '人を下回る'] : [];
+    },
+    _shortDays(v, p) {
+      const out = [];
+      for (const day of v.days) {
+        if (!matchDay(p.dayFilter, day)) continue;
+        const n = this._present(v, p, v.dayNum(day.date), null);
+        if (n < p.min) out.push({ day, n });
+      }
+      return out;
+    },
+    penalty(v, p) { return this._shortDays(v, p).reduce((a, x) => a + (p.min - x.n), 0); },
+    finalIssues(v, p) {
+      return this._shortDays(v, p).map((x) => ({ message: md(x.day.date) + '（' + x.day.dowLabel + '）の日勤（' + describeStaff(p.staff, v) + '）が' + x.n + '人（必要' + p.min + '人）' }));
+    },
+  });
+
   function sumSqDev(values) {
     if (values.length === 0) return 0;
     const mean = values.reduce((a, b) => a + b, 0) / values.length;

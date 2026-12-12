@@ -353,4 +353,49 @@ test('代休は夜勤明けの日には入らない', () => {
   }
 });
 
+console.log('日勤の必要人数（部門ごと）');
+function deptInput(extraRules, extra) {
+  // 病理3人・生化学7人。全員が夜勤に入る
+  const staff = makeStaff(10, (i) => ({ tags: [i < 3 ? '病理' : '生化学'] }));
+  const rules = S.defaultRules({}).concat(extraRules.map(([t, o]) => R.createRule(t, o)));
+  return baseInput(Object.assign({ staff, rules }, extra));
+}
+function dayCounts(input, r, tag) {
+  const ps = S.personalSchedule(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  return ps.days.map((d, i) => ({ d, n: ps.rows.filter((row) => input.staff.find((p) => p.id === row.staffId).tags.includes(tag) && row.cells[i].codes.some((c) => c === 'day' || c === 'holidayDay')).length }));
+}
+test('病理は平日の日勤2人以上: 夜勤の入り・明けと代休を考慮して守られる', () => {
+  const input = deptInput([['dayStaffMin', { params: { staff: { mode: 'tags', tags: ['病理'] }, min: 2, dayFilter: { kind: 'weekday', dows: [] } } }]]);
+  const r = S.generate(input, { seed: 51 });
+  assert.strictEqual(r.unfilled.length, 0);
+  const short = dayCounts(input, r, '病理').filter((x) => !x.d.isHoliday && x.n < 2);
+  assert.deepStrictEqual(short.map((x) => x.d.date + ':' + x.n), []);
+  const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error'), []);
+});
+test('部門ごとに別の人数を設定できる（病理2人・生化学6人）', () => {
+  const input = deptInput([
+    ['dayStaffMin', { params: { staff: { mode: 'tags', tags: ['病理'] }, min: 2 } }],
+    ['dayStaffMin', { params: { staff: { mode: 'tags', tags: ['生化学'] }, min: 6 } }],
+  ]);
+  const r = S.generate(input, { seed: 52 });
+  for (const [tag, min] of [['病理', 2], ['生化学', 6]]) {
+    const short = dayCounts(input, r, tag).filter((x) => !x.d.isHoliday && x.n < min);
+    assert.deepStrictEqual(short.map((x) => tag + x.d.date + ':' + x.n), []);
+  }
+});
+test('休みで人数が足りない日は、チェック結果に出る', () => {
+  const input = deptInput([['dayStaffMin', { params: { staff: { mode: 'tags', tags: ['病理'] }, min: 2 } }]], { leave: { p0: ['2026-12-09'], p1: ['2026-12-09'] } });
+  const r = S.generate(input, { seed: 53 });
+  const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  assert.ok(v.issues.some((i) => i.level === 'error' && i.message.includes('12/9')), JSON.stringify(v.issues.map((i) => i.message)));
+});
+test('夜勤1回は入りと明けの2日の勤務として出勤日数に数える', () => {
+  const input = baseInput({ assignments: { '2026-12-05|holidayNight': 'p0' } });
+  const row = S.personalSchedule(input).rows[0];
+  // 12/5(土)入り・12/6(日)明け → 平日の日勤 23日 - 0 + 2日 = 25日
+  const weekdays = S.buildDays(2026, 12, S.defaultSettings()).filter((d) => !d.isHoliday).length;
+  assert.strictEqual(row.totals.workDays, weekdays + 2);
+});
+
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

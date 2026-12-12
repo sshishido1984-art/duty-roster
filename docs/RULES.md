@@ -61,6 +61,7 @@
 | balance | 回数の均等化 | 夜勤・休日日勤 | 努力 |
 | spread | 勤務を詰めすぎない | 夜勤・休日日勤 | 努力 |
 | wishes | 希望日を優先 | 夜勤・休日日勤 | 努力 |
+| dayStaffMin | 日勤の必要人数（部門ごと。夜勤の入り・明けと代休がこれを下回らないようにする） | 夜勤・休日日勤＋代休 | 必須/努力 |
 | consecutiveWork | 連続勤務の上限（代休の自動振り分け） | 夜勤・休日日勤＋代休 | 必須/努力 |
 | compOffWindow | 代休を取る時期 | 代休 | 必須/努力 |
 | compOffDailyMax | 同じ日の代休の人数 | 代休 | 必須/努力 |
@@ -96,6 +97,9 @@
 | `compOffDemand(v, staffId, p)` | 代休で解消すべき区間 `[{start, end, len, max}]` |
 
 代休の条件（`target: 'compOff'`）:
+
+（当直側の種類でも `checkCompOff` / `costCompOff` を実装すれば、代休の判定にも使われます。例: `dayStaffMin`）
+
 
 | メソッド | 役割 |
 |---|---|
