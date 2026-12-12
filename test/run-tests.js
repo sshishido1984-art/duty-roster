@@ -522,4 +522,51 @@ test('古い設定（新しい項目なし）でも、土曜夜勤 → 2日の�
   assert.deepStrictEqual(compOffCount(r), { p0: 2 });
 });
 
+console.log('休日・診療日（条件）');
+function calRules(params) {
+  return withRules([]).map((r) => (r.type === 'clinicCalendar' ? Object.assign(r, { params: Object.assign({}, r.params, params) }) : r));
+}
+test('初期の条件に「休日・診療日」があり、土日祝が休日になる', () => {
+  const rules = S.defaultRules({});
+  assert.strictEqual(rules[0].type, 'clinicCalendar');
+  const st = S.effectiveSettings(S.defaultSettings(), rules);
+  assert.ok(S.classifyDay('2026-12-05', st).isHoliday); // 土
+  assert.ok(S.classifyDay('2026-12-06', st).isHoliday); // 日
+  assert.ok(!S.classifyDay('2026-12-07', st).isHoliday); // 月
+  assert.ok(S.classifyDay('2027-01-11', st).isHoliday); // 成人の日
+});
+test('土曜を診療日にすると、土曜は平日の枠になり、土曜夜勤の代休は明けの日曜の1日', () => {
+  const rules = calRules({ weeklyOff: ['0'] });
+  const st = S.effectiveSettings(S.defaultSettings(), rules);
+  const slots = S.buildSlots(2026, 12, st);
+  assert.ok(slots.some((x) => x.key === '2026-12-05|weekdayNight'));
+  assert.ok(!slots.some((x) => x.key.startsWith('2026-12-05|holiday')));
+  // 職員の出勤曜日に土曜を含める（含めないと、その人にとって土曜は「出勤しない日」なので代休が付く）
+  const staff = makeStaff(10, () => ({ workDows: [1, 2, 3, 4, 5, 6] }));
+  const r = S.recomputeCompOffs(baseInput({ staff, rules: rules.filter((x) => x.type !== 'consecutiveWork'), assignments: { '2026-12-05|weekdayNight': 'p0' } }));
+  assert.deepStrictEqual(compOffCount(r), { p0: 1 });
+  const r2 = S.recomputeCompOffs(baseInput({ rules: rules.filter((x) => x.type !== 'consecutiveWork'), assignments: { '2026-12-05|weekdayNight': 'p0' } }));
+  assert.deepStrictEqual(compOffCount(r2), { p0: 2 });
+});
+test('第2・第4土曜だけ休み', () => {
+  const st = S.effectiveSettings(S.defaultSettings(), calRules({ weeklyOff: ['0'], nthWeeks: ['2', '4'], nthDow: '6' }));
+  const sats = ['2026-12-05', '2026-12-12', '2026-12-19', '2026-12-26'].map((d) => S.classifyDay(d, st).isHoliday);
+  assert.deepStrictEqual(sats, [false, true, false, true]);
+});
+test('施設の休日（毎年）と、祝日でも診療日にする日', () => {
+  const st = S.effectiveSettings(S.defaultSettings(), calRules({
+    offDates: [{ date: '12-29', name: '年末年始' }], workDates: [{ date: '2027-01-11', name: '祝日診療' }] }));
+  const d1 = S.classifyDay('2026-12-29', st);
+  assert.ok(d1.isHoliday && d1.custom === '年末年始');
+  const d2 = S.classifyDay('2027-01-11', st);
+  assert.ok(!d2.isHoliday && d2.clinicDay === '祝日診療');
+  assert.ok(S.buildSlots(2027, 1, st).some((x) => x.key === '2027-01-11|weekdayNight'));
+});
+test('旧版の基本設定（土曜は出勤日・施設休日）は、条件に引き継がれる', () => {
+  const rules = S.defaultRules({ saturdayAsHoliday: false, customHolidays: [{ date: '12-30', name: '年末' }] });
+  const st = S.effectiveSettings(S.defaultSettings(), rules);
+  assert.ok(!S.classifyDay('2026-12-05', st).isHoliday);
+  assert.strictEqual(S.classifyDay('2026-12-30', st).custom, '年末');
+});
+
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

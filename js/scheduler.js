@@ -51,6 +51,10 @@
   function defaultRules(settings) {
     const s = Object.assign(defaultSettings(), settings || {});
     return [
+      R.createRule('clinicCalendar', { params: {
+        weeklyOff: s.saturdayAsHoliday === false ? ['0'] : ['0', '6'], national: true,
+        offDates: (s.customHolidays || []).map((h) => ({ date: h.date, name: h.name || '施設休日' })),
+      } }),
       R.createRule('sameDay', { params: { allowDayNight: !!s.allowSameDayDayNight } }),
       R.createRule('restInterval', { params: { days: Math.max(1, Number(s.restDays) || 1) }, enabled: Number(s.restDays) !== 0 }),
       R.createRule('balance', { params: { mode: 'perType' }, weight: 10 }),
@@ -87,13 +91,50 @@
     }
     return '';
   }
+  function namedDate(list, dateStr) {
+    for (const h of list || []) if (h.date === dateStr || (h.date.length === 5 && dateStr.slice(5) === h.date)) return h.name || '施設休日';
+    return '';
+  }
   function classifyDay(dateStr, settings) {
     const [y, m, d] = dateStr.split('-').map(Number);
     const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
-    const national = H.getHolidayName(dateStr);
-    const custom = customHolidayName(dateStr, settings);
-    const isHoliday = dow === 0 || !!national || !!custom || (dow === 6 && !!settings.saturdayAsHoliday);
-    return { date: dateStr, dow, dowLabel: DOW_JA[dow], national, custom, isHoliday };
+    const cal = settings.calendar;
+    if (!cal) {
+      // 「休日・診療日」の条件がないとき（旧版のデータ）は、基本設定の値を使う
+      const national = H.getHolidayName(dateStr);
+      const custom = customHolidayName(dateStr, settings);
+      const isHoliday = dow === 0 || !!national || !!custom || (dow === 6 && !!settings.saturdayAsHoliday);
+      return { date: dateStr, dow, dowLabel: DOW_JA[dow], national, custom, isHoliday };
+    }
+    const nationalName = H.getHolidayName(dateStr);
+    const national = cal.national ? nationalName : '';
+    const custom = namedDate(cal.offDates, dateStr);
+    const nth = Math.floor((d - 1) / 7) + 1;
+    const workday = namedDate(cal.workDates, dateStr);
+    const off = cal.weeklyOff.has(dow) || cal.nth.some((x) => x.dow === dow && x.weeks.has(nth)) || !!national || !!custom;
+    const isHoliday = off && !workday;
+    return { date: dateStr, dow, dowLabel: DOW_JA[dow], national: isHoliday ? national : '', custom: isHoliday ? custom : '', isHoliday, clinicDay: workday || '' };
+  }
+
+  /**
+   * 「休日・診療日」の条件（target: 'calendar'）を settings.calendar にまとめた設定を返す。
+   * 条件が1つもなければ calendar は付けず、基本設定（旧版）の値で判定する。
+   */
+  function effectiveSettings(settings, rules) {
+    const s = Object.assign({}, settings || {});
+    const list = (rules || []).filter((r) => r && r.enabled !== false && r.type === 'clinicCalendar');
+    if (!list.length) { delete s.calendar; return s; }
+    const cal = { weeklyOff: new Set(), nth: [], national: false, offDates: [], workDates: [] };
+    for (const r of list) {
+      const p = R.fillParams(R.get('clinicCalendar'), r.params);
+      for (const d of p.weeklyOff || []) cal.weeklyOff.add(Number(d));
+      if ((p.nthWeeks || []).length) cal.nth.push({ dow: Number(p.nthDow), weeks: new Set(p.nthWeeks.map(Number)) });
+      if (p.national) cal.national = true;
+      cal.offDates.push(...(p.offDates || []));
+      cal.workDates.push(...(p.workDates || []));
+    }
+    s.calendar = cal;
+    return s;
   }
   function buildDays(y, m, settings) {
     const days = [];
@@ -161,7 +202,7 @@
   }
 
   function createContext(input) {
-    const settings = Object.assign(defaultSettings(), input.settings || {});
+    const settings = effectiveSettings(Object.assign(defaultSettings(), input.settings || {}), input.rules || defaultRules(input.settings));
     settings.enabledTypes = Object.assign(defaultSettings().enabledTypes, settings.enabledTypes || {});
     const times = shiftTimes(settings);
     const days = buildDays(input.year, input.month, settings);
@@ -855,7 +896,7 @@
   }
 
   return {
-    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, shiftTimes, personalSchedule,
+    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, effectiveSettings, shiftTimes, personalSchedule,
     ymd, ymKey, daysInMonth, addMonths, toDayNum, fromDayNum,
     classifyDay, buildDays, buildSlots, typesForDay,
     generate, validate, candidateReasons, recomputeCompOffs,

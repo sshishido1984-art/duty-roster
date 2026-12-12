@@ -13,7 +13,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 3, settings, staff: [], rules: S.defaultRules(settings), months: {} };
+    return { version: 4, settings, staff: [], rules: S.defaultRules(settings), months: {} };
   }
 
   let storageOk = true;
@@ -52,8 +52,12 @@
     if (Array.isArray(obj.rules) && (obj.version || 1) < 3 && !st.rules.some((r) => r.type === 'holidayCompOff')) {
       st.rules.push(R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30 } }));
     }
+    // 版4: 土曜の扱い・施設の休日を、基本設定から「休日・診療日」の条件へ移した
+    if (Array.isArray(obj.rules) && (obj.version || 1) < 4 && !st.rules.some((r) => r.type === 'clinicCalendar')) {
+      st.rules.unshift(S.defaultRules(st.settings)[0]);
+    }
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
-    st.version = 3;
+    st.version = 4;
     return st;
   }
 
@@ -191,6 +195,8 @@
     }
     return out;
   }
+  /** 「休日・診療日」の条件を反映した設定（日の休日判定・枠の作成に使う） */
+  function calSettings() { return S.effectiveSettings(state.settings, state.rules); }
   function hasCompOffRule() {
     return state.rules.some((r) => { const d = r.enabled !== false && R.get(r.type); return d && (d.compOffDemand || d.compOffCredits); });
   }
@@ -214,7 +220,7 @@
     if (state.staff.length === 0) return emptyStaffNotice();
     const md = monthData();
     const input = buildInput();
-    const days = S.buildDays(ui.y, ui.m, state.settings);
+    const days = S.buildDays(ui.y, ui.m, calSettings());
     const types = enabledTypes();
     const result = S.validate(input);
     const issuesByKey = {};
@@ -249,7 +255,7 @@
       '<th class="col-ake">夜勤明け<br><small>〜' + esc(nightEnd()) + '</small></th>' + (showCompOff ? '<th class="col-compoff">代休</th>' : '') + '</tr></thead><tbody>';
 
     for (const day of days) {
-      const dayTypes = S.typesForDay(day, state.settings);
+      const dayTypes = S.typesForDay(day, calSettings());
       const label = day.national || day.custom || (day.isHoliday ? '休日' : '');
       html += '<tr class="' + dayClass(day) + (day.isHoliday ? ' holiday-row' : '') + '">' +
         '<td class="date">' + Number(day.date.slice(8)) + '</td><td class="dow">' + day.dowLabel + '</td>' +
@@ -401,8 +407,8 @@
     const head = ['日付', '曜日', '区分'].concat(types.map((t) => t.label), ['夜勤明け'], showCompOff ? ['代休'] : []);
     const rows = [];
     const ake = akeMap(md);
-    for (const day of S.buildDays(ui.y, ui.m, state.settings)) {
-      const dayTypes = S.typesForDay(day, state.settings);
+    for (const day of S.buildDays(ui.y, ui.m, calSettings())) {
+      const dayTypes = S.typesForDay(day, calSettings());
       rows.push({
         day,
         cells: [day.date, day.dowLabel, day.national || day.custom || (day.isHoliday ? '休日' : '平日')]
@@ -550,7 +556,7 @@
   function renderRequests() {
     if (state.staff.length === 0) return emptyStaffNotice();
     const md = monthData();
-    const days = S.buildDays(ui.y, ui.m, state.settings);
+    const days = S.buildDays(ui.y, ui.m, calSettings());
     const people = state.staff.filter((p) => p.active);
     let html = '<p class="hint">マスをクリックするたびに ' + CYCLE.slice(1).map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '（' + MARKS[k].desc + '）').join(' → ') +
       ' → 空欄 と切り替わります。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休で、クリックすると手動の代休として固定されます。灰色の日は、その人がもともと出勤しない日です。</p>' +
@@ -597,9 +603,11 @@
   // ---------------- 条件 ----------------
   function ruleGroup(def) {
     if (def.id === 'dayStaffMin') return 'staffing';
+    if (def.target === 'calendar') return 'calendar';
     return def.target === 'compOff' || def.compOffDemand || def.compOffCredits ? 'compOff' : 'duty';
   }
   const GROUPS = [
+    { id: 'calendar', title: '休日・診療日', hint: 'どの日を休日（休日日勤・休日夜勤の枠を作り、通常の出勤日にしない日）にするかを決めます。土曜が診療日、第2・第4土曜だけ休み、年末年始、祝日に診療する日などはここで設定します。' },
     { id: 'duty', title: '夜勤・休日日勤の条件', hint: '誰をどの枠に入れるかの条件です。' },
     { id: 'staffing', title: '日勤の必要人数（部門ごと）', hint: '部門は職員のタグで表します（「職員」タブでタグに部門名を入れてください）。部門ごと・曜日ごとに条件を分けて何個でも設定できます。夜勤の入り・明けと代休はこの人数を下回らないように入れます。休みの入力で下回る日はチェック結果に出ます。' },
     { id: 'compOff', title: '代休の条件', hint: '代休が発生する条件（休日勤務・連続勤務の上限）と、代休を入れる日の条件です。代休は「必須」の条件をすべて満たす日から選び、「努力目標」はなるべく満たします。' },
@@ -707,6 +715,9 @@
           '<div class="chips">' + [1, 2, 3, 4, 5, 6, 0].map((d) => '<label class="check-inline"><input type="checkbox" name="' + name + '__dows" value="' + d + '"' + ((v.dows || []).includes(d) ? ' checked' : '') + '> ' + DOW[d] + '</label>').join('') + '</div>' +
           '<span class="hint">曜日を選ぶと、その曜日だけが対象です（選ばなければ全曜日）。</span>');
       }
+      case 'namedDates':
+        return wrap('<textarea name="' + name + '" rows="4" placeholder="' + esc(pd.placeholder || '12-29 年末年始\n2027-01-04 施設休日').replace(/\n/g, '&#10;') + '">' + esc((value || []).map((h) => h.date + (h.name ? ' ' + h.name : '')).join('\n')) + '</textarea>' +
+          (pd.key === 'offDates' ? '<button type="button" class="btn small" data-action="preset-newyear" data-target="' + name + '">年末年始（12/29〜1/3）を入れる</button>' : ''));
       case 'dates':
         return wrap('<textarea name="' + name + '" rows="3" placeholder="2027-01-15&#10;12-29">' + esc((value || []).join('\n')) + '</textarea>');
       case 'staff': {
@@ -749,6 +760,7 @@
         case 'select': params[pd.key] = fd.get(name); break;
         case 'types': case 'multi': params[pd.key] = fd.getAll(name); break;
         case 'days': params[pd.key] = { kind: fd.get(name + '__kind') || 'any', dows: fd.getAll(name + '__dows').map(Number) }; break;
+        case 'namedDates': params[pd.key] = parseCustomHolidays(String(fd.get(name) || '')).out; break;
         case 'dates': params[pd.key] = String(fd.get(name) || '').split(/[\s,、]+/).map((s) => s.trim()).filter((s) => /^(\d{4}-)?\d{2}-\d{2}$/.test(s)); break;
         case 'staff': params[pd.key] = { mode: fd.get(name + '__mode') || 'all', tags: fd.getAll(name + '__tags'), ids: fd.getAll(name + '__ids') }; break;
         default: break;
@@ -802,6 +814,16 @@
     if (b.dataset.action === 'rule-pick') openEditor(R.createRule(b.dataset.type), true);
     if (b.dataset.action === 'rule-back') openCatalog();
     if (b.dataset.action === 'dlg-close') { editing = null; $dialog.close(); }
+    if (b.dataset.action === 'preset-newyear') {
+      const ta = document.querySelector('textarea[name="' + b.dataset.target + '"]');
+      if (!ta) return;
+      const preset = ['12-29 年末年始', '12-30 年末年始', '12-31 年末年始', '01-02 年末年始', '01-03 年末年始'];
+      const lines = ta.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      for (const l of preset) if (!lines.some((x) => x.slice(0, 5) === l.slice(0, 5))) lines.push(l);
+      ta.value = lines.join('\n');
+      syncEditor();
+      toast('入力欄に追加しました。「保存する」を押すと反映されます（1/1は祝日として自動計算されます）');
+    }
   });
   $dialog.addEventListener('input', syncEditor);
   $dialog.addEventListener('change', syncEditor);
@@ -848,11 +870,9 @@
   // ---------------- 基本設定 ----------------
   function renderSettings() {
     const s = state.settings;
-    const customText = (s.customHolidays || []).map((h) => h.date + (h.name ? ' ' + h.name : '')).join('\n');
     const hol = H.listHolidays(ui.y);
     let html = '<section class="card"><h2>勤務区分</h2>' +
       TYPES.map((t) => '<label class="check"><input type="checkbox" data-setting="type" data-type="' + t.id + '"' + (s.enabledTypes[t.id] ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') +
-      '<label class="check"><input type="checkbox" data-setting="saturdayAsHoliday"' + (s.saturdayAsHoliday ? ' checked' : '') + '> 土曜日を休日として扱う（休日日勤・休日夜勤の枠を作り、通常の出勤日にしない）</label>' +
       '<p class="hint">勤務間隔・連続勤務・回数の上限などは「条件」タブで設定します。</p></section>';
 
     html += '<section class="card"><h2>勤務の名前と時間</h2>' +
@@ -874,11 +894,9 @@
       }).join('') +
       '<p class="hint">累計を使うと、前の月に少なかった人へ多めに割り当てます（「条件」タブの「回数の均等化」に反映されます）。年度途中で加わった職員は累計が少ないため、多めに割り当てられる点に注意してください。</p></section>';
 
-    html += '<section class="card"><h2>施設独自の休日</h2>' +
-      '<p class="hint">年末年始など、祝日以外で休日扱いにしたい日を1行ずつ入力します。<code>12-29 年末年始</code>（毎年）または <code>2027-01-04 施設休日</code>（その年のみ）の形式です。</p>' +
-      '<textarea id="custom-holidays" rows="6" placeholder="12-29 年末年始\n12-30 年末年始\n12-31 年末年始\n01-02 年末年始\n01-03 年末年始">' + esc(customText) + '</textarea>' +
-      '<div><button type="button" class="btn primary" data-action="save-holidays">休日を保存</button> ' +
-      '<button type="button" class="btn" data-action="preset-newyear">年末年始（12/29〜1/3）を入れる</button></div></section>';
+    html += '<section class="card"><h2>休日・診療日</h2>' +
+      '<p class="hint">土曜を診療日にする、第2・第4土曜だけ休みにする、年末年始などの施設の休日、祝日に診療する日は、「条件」タブの「休日・診療日」で設定します。</p>' +
+      '<button type="button" class="btn" data-action="goto-rules">条件タブを開く</button></section>';
 
     html += '<section class="card"><h2>' + ui.y + '年の祝日（自動計算）</h2>' +
       (hol.length ? '<ul class="holiday-list">' + hol.map((h) => '<li><span>' + mdLabel(h.date) + '（' + DOW[new Date(h.date + 'T00:00:00Z').getUTCDay()] + '）</span> ' + esc(h.name) + '</li>').join('') + '</ul>'
@@ -936,6 +954,7 @@
     const md = monthData();
     switch (b.dataset.action) {
       case 'goto-staff': ui.tab = 'staff'; break;
+      case 'goto-rules': ui.tab = 'rules'; break;
       case 'add-sample':
         addStaff(['技師A', '技師B', '技師C', '技師D', '技師E', '技師F', '技師G', '技師H', '技師I', '技師J']);
         toast('サンプル職員を10名追加しました');
@@ -1021,22 +1040,6 @@
         afterRulesChanged();
         break;
       // --- 設定 ---
-      case 'save-holidays': {
-        const { out, bad } = parseCustomHolidays(document.getElementById('custom-holidays').value);
-        if (bad.length) { alert('形式が正しくない行があります:\n' + bad.join('\n') + '\n\n「12-29 年末年始」または「2027-01-04 施設休日」の形式で入力してください。'); return; }
-        state.settings.customHolidays = out;
-        save(); toast('施設独自の休日を保存しました');
-        break;
-      }
-      case 'preset-newyear': {
-        const ta = document.getElementById('custom-holidays');
-        const preset = ['12-29 年末年始', '12-30 年末年始', '12-31 年末年始', '01-02 年末年始', '01-03 年末年始'];
-        const lines = ta.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-        for (const l of preset) if (!lines.some((x) => x.slice(0, 5) === l.slice(0, 5))) lines.push(l);
-        ta.value = lines.join('\n');
-        toast('入力欄に追加しました。「休日を保存」を押すと反映されます（1/1は祝日として自動計算されます）');
-        return;
-      }
       // --- データ ---
       case 'export-json': {
         const d = new Date();

@@ -97,6 +97,7 @@
    *   levels: ['hard','soft'],  defaultLevel, defaultWeight,
    *   params: [{ key, label, type: 'int'|'number'|'bool'|'select'|'multi'|'types'|'days'|'staff'|'dates', default, min, max, options, help }],
    *            （multi は options から複数選ぶチェックボックス。値は選んだ value の配列）
+   *            （namedDates は「12-29 年末年始」のような日付＋名前のリスト。値は [{date, name}]）
    *            showIf(params) → false のとき、その項目を入力画面で隠す（例: 期限の種類が「日数」のときだけ日数を出す）
    *   summary(params, h) → 画面に出す説明文
    *
@@ -120,6 +121,7 @@
     def.target = def.target || 'duty';
     if (def.target === 'duty' && !def.check && !def.penalty && !def.finalIssues) throw new Error(def.id + ': check / penalty / finalIssues のいずれかが必要です');
     if (def.target === 'compOff' && !def.checkCompOff && !def.costCompOff) throw new Error(def.id + ': checkCompOff / costCompOff のいずれかが必要です');
+    // target: 'calendar' は休日・診療日を決めるだけの種類（判定のメソッドは持たない。scheduler.js の effectiveSettings が読む）
     def.levels = def.levels || ['hard', 'soft'];
     def.defaultLevel = def.defaultLevel || def.levels[0];
     def.defaultWeight = def.defaultWeight ?? 5;
@@ -138,6 +140,7 @@
       case 'select': return p.options[0].value;
       case 'types': return [];
       case 'multi': return [];
+      case 'namedDates': return [];
       case 'days': return { kind: 'any', dows: [] };
       case 'staff': return { mode: 'all', tags: [], ids: [] };
       case 'dates': return [];
@@ -174,6 +177,35 @@
   // =====================================================================
   // ここから組み込みの条件
   // =====================================================================
+
+  // ---------------- 休日・診療日（カレンダー） ----------------
+  const DOW_OPTIONS = [1, 2, 3, 4, 5, 6, 0].map((d) => ({ value: String(d), label: DOW_JA[d] + '曜' }));
+  register({
+    id: 'clinicCalendar',
+    target: 'calendar',
+    name: '休日・診療日',
+    description: 'どの日を休日（休日日勤・休日夜勤の枠を作り、通常の出勤日にしない日）とし、どの日を診療日とするかを決めます。毎週の休み、第○週の休み（隔週の土曜など）、祝日、施設の休日（年末年始など）、休日でも診療する日を設定できます。複数作ると、休日はすべて合わせたものになり、「診療日にする日」が優先されます。',
+    example: '日曜・祝日・年末年始は休日、土曜は第2・第4のみ休日',
+    levels: ['hard'], defaultLevel: 'hard', defaultWeight: 0,
+    params: [
+      { key: 'weeklyOff', label: '毎週休みの曜日', type: 'multi', options: DOW_OPTIONS, default: ['0', '6'], help: '土曜が診療日なら「土曜」を外します' },
+      { key: 'nthWeeks', label: '月の第何週だけ休みにするか', type: 'multi', options: [1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: '第' + n })),
+        help: '例: 第2・第4 ＋ 下の曜日「土曜」→ 第2・第4土曜が休み（毎週休みの曜日に含めないでください）' },
+      { key: 'nthDow', label: '第○週の休みの曜日', type: 'select', default: '6', options: DOW_OPTIONS, showIf: (p) => (p.nthWeeks || []).length > 0 },
+      { key: 'national', label: '祝日・振替休日・国民の休日を休みにする', type: 'bool', default: true },
+      { key: 'offDates', label: '施設の休日（年末年始など）', type: 'namedDates', help: '1行に1日。「12-29 年末年始」（毎年）または「2027-01-04 施設休日」（その年だけ）' },
+      { key: 'workDates', label: '休みの日でも診療日にする日', type: 'namedDates', placeholder: '2027-05-03 祝日診療', help: '例:「2027-05-03 祝日診療」。この日は休日の枠を作らず、通常の出勤日にします' },
+    ],
+    summary(p) {
+      const weekly = DOW_OPTIONS.filter((o) => (p.weeklyOff || []).includes(o.value)).map((o) => o.label);
+      const parts = [];
+      if (weekly.length) parts.push('毎週' + weekly.join('・'));
+      if ((p.nthWeeks || []).length) parts.push(p.nthWeeks.slice().sort().map((n) => '第' + n).join('・') + DOW_JA[Number(p.nthDow)] + '曜');
+      if (p.national) parts.push('祝日');
+      if ((p.offDates || []).length) parts.push('施設の休日' + p.offDates.length + '日');
+      return (parts.join('・') || '（休みの日なし）') + 'を休日にする' + ((p.workDates || []).length ? '（診療日にする日 ' + p.workDates.length + '日）' : '');
+    },
+  });
 
   register({
     id: 'sameDay',
@@ -533,12 +565,10 @@
   }
 
   const OFF_KINDS = [
-    { value: 'sat', label: '土曜日' },
-    { value: 'sun', label: '日曜日' },
-    { value: 'national', label: '祝日・振替休日' },
-    { value: 'custom', label: '施設の休日（基本設定で登録した日）' },
+    { value: 'holiday', label: '休日（「休日・診療日」の条件で休みの日）' },
     { value: 'personal', label: 'その人の出勤しない平日（職員タブの出勤曜日以外）' },
   ];
+  const LEGACY_OFF_KINDS = ['sat', 'sun', 'national', 'custom']; // 旧版の値。どれかが入っていれば「休日」として扱う
   /** 年月日の文字列から、その月（＋months か月後）の末日の dayNum */
   function monthEndNum(dateStr, months) {
     const y = Number(dateStr.slice(0, 4)), m = Number(dateStr.slice(5, 7));
@@ -552,8 +582,9 @@
     example: '土日祝の勤務 → 1日につき代休1日（土曜夜勤は土・日で2日、金曜夜勤・日曜夜勤は1日）',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
     params: [
-      { key: 'offKinds', label: '休みの日とする日', type: 'multi', options: OFF_KINDS, default: ['sat', 'sun', 'national', 'custom', 'personal'],
-        help: '土曜が通常の出勤日の施設では「土曜日」を外してください' },
+      { key: 'offKinds', label: '休みの日とする日', type: 'multi', options: OFF_KINDS, default: ['holiday', 'personal'],
+        help: 'どの日が休日かは「休日・診療日」の条件で決めます（土曜が診療日の施設はそちらで設定）' },
+      { key: 'dayFilter', label: '数える日をさらに絞る', type: 'days', help: '例: 日曜と祝日の勤務だけ代休を付けるなら「祝日・施設休日のみ」＋曜日「日」などを組み合わせて、条件を分けて作ります' },
       { key: 'countStart', label: '勤務の開始日（夜勤の入りの日・日勤の日）が休みの日なら数える', type: 'bool', default: true },
       { key: 'countAke', label: '夜勤明けの日が休みの日なら数える', type: 'bool', default: true, help: 'オンなら土曜夜勤は土・日の2日分、金曜夜勤は明けの土曜の1日分' },
       { key: 'unit', label: '数え方', type: 'select', default: 'perDay', options: [
@@ -572,7 +603,9 @@
       STAFF_PARAM,
     ],
     summary(p, h) {
-      const kinds = OFF_KINDS.filter((k) => (p.offKinds || []).includes(k.value)).map((k) => k.label.replace(/（.*）/, ''));
+      const sel = p.offKinds || [];
+      const kinds = OFF_KINDS.filter((k) => sel.includes(k.value) || (k.value === 'holiday' && LEGACY_OFF_KINDS.some((x) => sel.includes(x))))
+        .map((k) => k.label.replace(/（.*）/, '')).concat(describeDays(p.dayFilter) ? ['（' + describeDays(p.dayFilter) + 'のみ）'] : []);
       const when = [p.countStart ? '開始日' : '', p.countAke ? '夜勤明けの日' : ''].filter(Boolean).join('・') || '（数える日なし）';
       const dl = p.deadline === 'month' ? '同じ月のうちに' : p.deadline === 'nextMonth' ? '翌月末までに' : p.after + '日以内に';
       return describeStaff(p.staff, h) + 'の' + describeTypes(p.types) + 'で、' + when + 'が「' + (kinds.join('・') || '（未選択）') + '」なら、' +
@@ -584,8 +617,8 @@
       if (!s || !s.active || !matchStaff(p.staff, s)) return [];
       const dows = Array.isArray(s.workDows) ? s.workDows : [1, 2, 3, 4, 5];
       const kinds = new Set(p.offKinds || []);
-      const isOff = (d) => (kinds.has('sat') && d.dow === 6) || (kinds.has('sun') && d.dow === 0) || (kinds.has('national') && !!d.national) ||
-        (kinds.has('custom') && !!d.custom) || (kinds.has('personal') && d.dow >= 1 && d.dow <= 5 && !dows.includes(d.dow));
+      const holiday = kinds.has('holiday') || LEGACY_OFF_KINDS.some((k) => kinds.has(k));
+      const isOff = (d) => ((holiday && d.isHoliday) || (kinds.has('personal') && !d.isHoliday && !dows.includes(d.dow))) && matchDay(p.dayFilter, d);
       const out = [], seenDay = new Set();
       const push = (baseDn, d, what) => {
         const to = p.deadline === 'month' ? monthEndNum(d.date, 0) : p.deadline === 'nextMonth' ? monthEndNum(d.date, 1) : baseDn + p.after;
