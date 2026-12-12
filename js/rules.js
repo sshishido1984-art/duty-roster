@@ -37,13 +37,14 @@
   const registry = new Map();
 
   // ---------------- 共通の絞り込み ----------------
-  /** 職員の絞り込み {mode:'all'|'tags'|'notTags'|'staff', tags:[], ids:[]} */
+  /** 職員の絞り込み {mode:'all'|'tags'|'notTags'|'staff'|'depts', tags:[], ids:[], depts:[]}（depts は部署マスタの id。複数なら合わせて1つとして数える） */
   function matchStaff(sel, p) {
     if (!sel || !sel.mode || sel.mode === 'all') return true;
     const tags = p.tags || [];
     if (sel.mode === 'tags') return (sel.tags || []).some((t) => tags.includes(t));
     if (sel.mode === 'notTags') return !(sel.tags || []).some((t) => tags.includes(t));
     if (sel.mode === 'staff') return (sel.ids || []).includes(p.id);
+    if (sel.mode === 'depts') return !!p.dept && (sel.depts || []).includes(p.dept);
     return true;
   }
   /** 勤務区分の絞り込み（空配列 = すべて） */
@@ -72,6 +73,10 @@
     const tags = (sel.tags || []).join('・');
     if (sel.mode === 'tags') return tags ? 'タグ「' + tags + '」の職員' : '（タグ未選択）';
     if (sel.mode === 'notTags') return tags ? 'タグ「' + tags + '」以外の職員' : '全員';
+    if (sel.mode === 'depts') {
+      const d = (sel.depts || []).map((id) => (h && h.deptName ? h.deptName(id) : id));
+      return d.length ? d.join('＋') + 'の職員' : '（部署未選択）';
+    }
     const names = (sel.ids || []).map((id) => (h && h.staffName ? h.staffName(id) : id));
     if (names.length === 0) return '（職員未選択）';
     return names.length <= 3 ? names.join('・') : names.slice(0, 3).join('・') + ' ほか' + (names.length - 3) + '名';

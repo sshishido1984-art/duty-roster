@@ -291,3 +291,16 @@ dialog#rule-dialog::backdrop { background: rgba(31, 42, 46, .45); }
   .print-table tr.is-sat td:nth-child(-n+2) { color: var(--sat); }
   .print-table.small { font-size: 9pt; }
 }
+
+/* 部署 */
+table.depts { border-collapse: collapse; margin-top: 12px; }
+table.depts td, table.depts th { padding: 4px 8px; border-bottom: 1px solid var(--line, #e5e5e5); text-align: left; }
+table.depts input[type="text"] { width: 14em; }
+.dept-assign { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; }
+.dept-assign-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--line, #e5e5e5); }
+.dept-assign-item select { width: 9em; }
+table.units { border-collapse: collapse; width: 100%; margin-top: 12px; }
+table.units td, table.units th { padding: 6px 8px; border-bottom: 1px solid var(--line, #e5e5e5); text-align: left; vertical-align: middle; }
+table.units input[type="text"] { width: 10em; }
+table.units tr.inactive { opacity: .55; }
+table.staff select[data-field="dept"] { width: 100%; }

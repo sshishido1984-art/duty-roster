@@ -158,7 +158,7 @@
   // ---------- コンテキスト ----------
   /*
    * input = {
-   *   year, month, staff, settings, rules,
+   *   year, month, staff, settings, rules, departments: [{id, name}]（部署マスタ。職員の dept はこの id）,
    *   unavailable: {staffId: ['YYYY-MM-DD', ...]}, wishes: {staffId: [...]},
    *   assignments: {slotKey: staffId}, locks: {slotKey: true},
    *   leave: {staffId: ['YYYY-MM-DD', ...]}  … 「休」（年休など出勤しない日）。前月・翌月分を含めてよい
@@ -326,6 +326,7 @@
       days: ctx.days, slots: ctx.slots, staffList: ctx.staff, activeTypes: ctx.activeTypes,
       staff: (id) => ctx.staffById.get(id),
       staffName: (id) => { const p = ctx.staffById.get(id); return p ? p.name : '（削除済み）'; },
+      deptName: (id) => { const d = (ctx.input.departments || []).find((x) => x.id === id); return d ? d.name : '（削除済みの部署）'; },
       /** その職員の勤務一覧（前月・翌月の確定分を含む）[{key,date,dayNum,type,day,external?}] */
       list: (id) => { const l = st.byStaff.get(id) || []; return has ? l.filter((a) => !ignore.has(a.key)) : l; },
       /** その職員の今月の勤務一覧 */

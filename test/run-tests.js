@@ -569,4 +569,36 @@ test('旧版の基本設定（土曜は出勤日・施設休日）は、条件�
   assert.strictEqual(S.classifyDay('2026-12-30', st).custom, '年末');
 });
 
+console.log('部署マスタ');
+test('部署を選ぶ絞り込み: 複数の部署を合わせて1つとして数える', () => {
+  const sel = { mode: 'depts', depts: ['d1', 'd2'] };
+  assert.ok(R.matchStaff(sel, { id: 'a', dept: 'd1' }));
+  assert.ok(R.matchStaff(sel, { id: 'b', dept: 'd2' }));
+  assert.ok(!R.matchStaff(sel, { id: 'c', dept: 'd3' }));
+  assert.ok(!R.matchStaff(sel, { id: 'd' }));
+  assert.strictEqual(R.describeStaff(sel, { deptName: (id) => ({ d1: '生化学', d2: '血液' })[id] }), '生化学＋血液の職員');
+});
+test('生化学＋血液を合わせて平日の日勤4人以上・病理2人以上が守られる', () => {
+  // 病理3人(d1)・生化学4人(d2)・血液3人(d3)
+  const staff = makeStaff(10, (i) => ({ dept: i < 3 ? 'd1' : i < 7 ? 'd2' : 'd3' }));
+  const rules = S.defaultRules({}).concat([
+    R.createRule('dayStaffMin', { params: { staff: { mode: 'depts', depts: ['d1'] }, min: 2, dayFilter: { kind: 'weekday', dows: [] } } }),
+    R.createRule('dayStaffMin', { params: { staff: { mode: 'depts', depts: ['d2', 'd3'] }, min: 4, dayFilter: { kind: 'weekday', dows: [] } } }),
+  ]);
+  const input = baseInput({ staff, rules });
+  const r = S.generate(input, { seed: 61 });
+  assert.strictEqual(r.unfilled.length, 0);
+  const ps = S.personalSchedule(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  const count = (depts, i) => ps.rows.filter((row) => depts.includes(staff.find((p) => p.id === row.staffId).dept) && row.cells[i].codes.some((c) => c === 'day' || c === 'holidayDay')).length;
+  const short = [];
+  ps.days.forEach((d, i) => {
+    if (d.isHoliday) return;
+    if (count(['d1'], i) < 2) short.push('病理 ' + d.date);
+    if (count(['d2', 'd3'], i) < 4) short.push('生化学＋血液 ' + d.date);
+  });
+  assert.deepStrictEqual(short, []);
+  const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error').map((i) => i.message), []);
+});
+
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

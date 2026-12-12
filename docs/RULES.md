@@ -84,7 +84,7 @@
 | `multi` | 複数選択のチェック（`options: [{value,label}]`） | 選んだ value の配列 |
 | `types` | 勤務区分のチェック | `['holidayDay', …]`（空 = すべて） |
 | `days` | 日の種類＋曜日 | `{kind:'any'|'weekday'|'holiday'|'special', dows:[0-6]}` |
-| `staff` | 職員の絞り込み | `{mode:'all'|'tags'|'notTags'|'staff', tags:[], ids:[]}` |
+| `staff` | 職員の絞り込み | `{mode:'all'|'depts'|'tags'|'notTags'|'staff', depts:[], tags:[], ids:[]}`（`depts` は部署マスタの id。複数なら合わせて1つとして数える） |
 | `dates` | 日付のリスト | `['2027-01-15', '12-29']` |
 
 どの型でも `showIf: (params) => 真偽値` を付けると、偽のときその項目を入力画面で隠します（例: 期限の種類が「日数」のときだけ日数の欄を出す）。
