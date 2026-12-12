@@ -106,6 +106,7 @@
    *   finalIssues(v, params)             → 完成後に判定する違反 [{key?, staffId?, message, level?}]（level:'soft' で注意扱い）
    *   penaltyAlwaysWeighted: true        → 必須でも penalty / pickCost に重み（weight）をそのまま使う
    *   compOffDemand(v, staffId, params)  → 代休で解消すべき連続勤務の区間 [{start, end, len, max}]（dayNum）
+   *   compOffCredits(v, staffId, params) → 代休が1日ずつ必要な勤務 [{day, from, to, label}]（from〜to に代休1日。休日勤務の代休など）
    *
    *   target: 'compOff' の種類（代休の条件）は次を実装します（v は代休用の窓口）
    *   checkCompOff(v, staffId, date, params) → その日を代休にすると破れる場合、その理由の配列
@@ -511,6 +512,76 @@
     },
   });
 
+  /**
+   * 代休の「発生分」と、実際に入っている代休日を突き合わせる。
+   * credits: [{day, from, to}]（day の勤務に対して from〜to のどこかに代休1日が必要）
+   * offDays: 代休日（dayNum）の配列。戻り値: 代休が足りていない credits
+   * 期限の早いものから、使える一番早い代休日を割り当てる（区間の割当として最適）。
+   */
+  function unmetCompOffCredits(credits, offDays) {
+    const offs = offDays.slice().sort((a, b) => a - b);
+    const used = new Set();
+    const out = [];
+    for (const c of credits.slice().sort((a, b) => a.to - b.to || a.from - b.from)) {
+      const d = offs.find((x) => !used.has(x) && x >= c.from && x <= c.to);
+      if (d === undefined) out.push(c); else used.add(d);
+    }
+    return out;
+  }
+
+  register({
+    id: 'holidayCompOff',
+    name: '休日勤務の代休',
+    description: 'もともと休みの日（土日祝・施設の休日・その人の出勤しない曜日）に勤務した日数だけ、代休を自動で入れます。夜勤は「入りの日」と「明けの日」をそれぞれ数えるので、土曜に夜勤に入ると（土曜・日曜の分で）代休が2日になります。',
+    example: '土曜夜勤 → 代休2日／日曜日勤 → 代休1日',
+    levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
+    penaltyAlwaysWeighted: true,
+    params: [
+      { key: 'countStart', label: '勤務の開始日（夜勤の入り・休日日勤の日）が休みの日なら1日', type: 'bool', default: true },
+      { key: 'countAke', label: '夜勤明けの日が休みの日なら1日', type: 'bool', default: true, help: '例: 金曜夜勤の明け（土曜）も1日に数えます。数えない場合はオフ' },
+      { key: 'after', label: '代休を取る期限（勤務の何日後まで）', type: 'int', min: 1, max: 90, default: 30, help: '今月内に入れられない分は、翌月の当直表を作るときに入ります' },
+      { key: 'types', label: '対象の勤務', type: 'types', help: '何も選ばなければ、すべての勤務が対象です' },
+      STAFF_PARAM,
+    ],
+    summary: (p, h) => describeStaff(p.staff, h) + 'が' + describeTypes(p.types) + 'で、もともと休みの日（' +
+      [p.countStart ? '入りの日' : '', p.countAke ? '明けの日' : ''].filter(Boolean).join('・') + '）に勤務したら、1日につき代休1日を' + p.after + '日以内に入れる',
+    /** その職員の「休日勤務の日」ごとに、代休が1日必要な期間を返す（前月・翌月の確定分の勤務も含む） */
+    compOffCredits(v, id, p) {
+      const s = v.staff(id);
+      if (!s || !s.active || !matchStaff(p.staff, s)) return [];
+      const dows = Array.isArray(s.workDows) ? s.workDows : [1, 2, 3, 4, 5];
+      const dayOf = (dn) => v.dayInfoByNum(dn);
+      const out = [], seen = new Set();
+      const add = (dn, a, what) => {
+        if (seen.has(dn)) return;
+        const d = dayOf(dn);
+        if (!d.isHoliday && dows.includes(d.dow)) return;
+        seen.add(dn);
+        out.push({ day: dn, from: dn + 1, to: dn + p.after, get label() { return md(d.date) + '（' + DOW_JA[d.dow] + '）の' + what; } });
+      };
+      for (const a of v.list(id)) {
+        if (!matchType(p.types, a.type)) continue;
+        if (p.countStart) add(a.dayNum, a, TYPE_LABEL[a.type]);
+        if (p.countAke && v.isOvernight(a.type)) add(a.dayNum + 1, a, TYPE_LABEL[a.type] + '明け');
+      }
+      return out.filter((c) => c.day >= v.rangeStart);
+    },
+    _unmet(v, id, p) { return unmetCompOffCredits(this.compOffCredits(v, id, p), v.compOffsOf(id)); },
+    // 割当の探索中は代休がまだ入っていないので、採点（penalty）は持たない。代休の振り分けと完成後のチェックで使う
+    finalIssues(v, p) {
+      const out = [];
+      for (const s of v.staffList) {
+        for (const c of this._unmet(v, s.id, p)) {
+          if (c.day > v.monthLast || c.to < v.monthFirst) continue;
+          const head = s.name + 'さん ' + c.label + 'の代休が入っていません';
+          if (c.to > v.monthLast) out.push({ staffId: s.id, level: 'soft', message: head + '（期限は' + md(v.dateOf(c.to)) + '。今月内に置けない場合は、翌月の当直表を作るときに入ります）' });
+          else out.push({ staffId: s.id, message: head + '（' + p.after + '日以内）' });
+        }
+      }
+      return out;
+    },
+  });
+
   register({
     id: 'compOffWindow',
     target: 'compOff',
@@ -671,6 +742,6 @@
   return {
     SHIFT_TYPES, TYPE_IDS, TYPE_LABEL, DOW_JA,
     setTypeLabels, register, get, list, createRule, fillParams, ruleName, summarize,
-    matchStaff, matchType, matchDay, matchDates, describeStaff, describeTypes, describeDays,
+    matchStaff, matchType, matchDay, matchDates, describeStaff, describeTypes, describeDays, unmetCompOffCredits,
   };
 });

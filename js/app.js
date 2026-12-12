@@ -13,7 +13,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 2, settings, staff: [], rules: S.defaultRules(settings), months: {} };
+    return { version: 3, settings, staff: [], rules: S.defaultRules(settings), months: {} };
   }
 
   let storageOk = true;
@@ -48,8 +48,12 @@
     })) : [];
     // 旧版（条件の仕組みがない版）は、勤務間隔などの設定から条件を作る
     st.rules = Array.isArray(obj.rules) ? obj.rules : S.defaultRules(st.settings);
+    // 版3: 休日勤務の代休（土曜夜勤 → 代休2日など）を初期の条件に追加した
+    if (Array.isArray(obj.rules) && (obj.version || 1) < 3 && !st.rules.some((r) => r.type === 'holidayCompOff')) {
+      st.rules.push(R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30 } }));
+    }
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
-    st.version = 2;
+    st.version = 3;
     return st;
   }
 
@@ -187,7 +191,9 @@
     }
     return out;
   }
-  function hasCompOffRule() { return state.rules.some((r) => r.enabled !== false && r.type === 'consecutiveWork'); }
+  function hasCompOffRule() {
+    return state.rules.some((r) => { const d = r.enabled !== false && R.get(r.type); return d && (d.compOffDemand || d.compOffCredits); });
+  }
 
   function render() {
     document.getElementById('month-label').textContent = ui.y + '年' + ui.m + '月';
@@ -358,8 +364,9 @@
         return '<li><b>' + mdLabel(date) + ' ' + esc(TYPE_LABEL[type]) + '</b> ' + esc(u.reason) + '</li>';
       }).join('') + '</ul>';
     }
-    const notes = md.compOffNotes || [];
-    if (notes.length) html += '<h3>代休を入れられなかった連続勤務</h3><ul class="issues warn">' + notes.map((n) => '<li>' + esc(n.message) + '</li>').join('') + '</ul>';
+    // 翌月に回る分は、条件のチェック結果（注意）に同じ内容が出るので、ここでは今月内で解消できないものだけを出す
+    const notes = (md.compOffNotes || []).filter((n) => !n.crossMonth);
+    if (notes.length) html += '<h3>入れられなかった代休</h3><ul class="issues warn">' + notes.map((n) => '<li>' + esc(n.message) + '</li>').join('') + '</ul>';
     return html;
   }
 
@@ -590,12 +597,12 @@
   // ---------------- 条件 ----------------
   function ruleGroup(def) {
     if (def.id === 'dayStaffMin') return 'staffing';
-    return def.target === 'compOff' || def.id === 'consecutiveWork' ? 'compOff' : 'duty';
+    return def.target === 'compOff' || def.compOffDemand || def.compOffCredits ? 'compOff' : 'duty';
   }
   const GROUPS = [
     { id: 'duty', title: '夜勤・休日日勤の条件', hint: '誰をどの枠に入れるかの条件です。' },
     { id: 'staffing', title: '日勤の必要人数（部門ごと）', hint: '部門は職員のタグで表します（「職員」タブでタグに部門名を入れてください）。部門ごと・曜日ごとに条件を分けて何個でも設定できます。夜勤の入り・明けと代休はこの人数を下回らないように入れます。休みの入力で下回る日はチェック結果に出ます。' },
-    { id: 'compOff', title: '連続勤務と代休の条件', hint: '連続勤務の上限を超えたときに入れる代休の条件です。代休は「必須」の条件をすべて満たす日から選び、「努力目標」はなるべく満たします。' },
+    { id: 'compOff', title: '代休の条件', hint: '代休が発生する条件（休日勤務・連続勤務の上限）と、代休を入れる日の条件です。代休は「必須」の条件をすべて満たす日から選び、「努力目標」はなるべく満たします。' },
   ];
 
   function renderRules() {

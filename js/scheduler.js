@@ -58,6 +58,7 @@
       R.createRule('spread', { weight: 1.5 }),
       R.createRule('wishes', { weight: 6 }),
       R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true, countPostNight: true } }),
+      R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30 } }),
     ];
   }
 
@@ -287,8 +288,9 @@
       dayNum: toDayNum,
       dateOf: fromDayNum,
       dayInfo: (date) => { const i = toDayNum(date) - ctx.rangeStart; return ctx.rangeDays[i] || classifyDay(date, ctx.settings); },
+      dayInfoByNum: (dn) => ctx.rangeDays[dn - ctx.rangeStart] || classifyDay(fromDayNum(dn), ctx.settings),
       inMonth: (run) => run.end >= ctx.first && run.start <= ctx.last,
-      monthFirst: ctx.first, monthLast: ctx.last,
+      monthFirst: ctx.first, monthLast: ctx.last, rangeStart: ctx.rangeStart,
       isOvernight: (type) => !!(ctx.times[type] && ctx.times[type].overnight),
       /**
        * その日（dayNum）の日中に勤務しているか（日勤の人数の判定用）。
@@ -531,15 +533,68 @@
   }
 
   /**
-   * 連続勤務の条件（compOffDemand を持つ条件）が求める区間に、代休を入れていく。
+   * 代休を入れていく。先に「休日勤務の代休」など1日ずつ発生する分（compOffCredits）を入れ、
+   * 次に連続勤務の条件（compOffDemand を持つ条件）が求める区間に入れる。
    * 代休日は「代休の条件」（target: 'compOff'）の必須を満たす日から、努力目標のスコアが良い日を選ぶ。
    * 戻り値: notes [{staffId, ruleId, ruleName, message}]（入れられなかった区間）
    */
   function placeCompOffs(ctx, st) {
     const notes = [];
     const demandRules = ctx.rules.filter((r) => r.def.compOffDemand);
+    const creditRules = ctx.rules.filter((r) => r.def.compOffCredits);
     const hard = ctx.compOffRules.filter((r) => r.level === 'hard');
     const soft = ctx.compOffRules.filter((r) => r.level === 'soft');
+    const softCost = (v, id, dn) => {
+      let cost = 0;
+      for (const sr of soft) {
+        if (sr.def.costCompOff) cost += sr.weight * sr.def.costCompOff(v, id, fromDayNum(dn), sr.params);
+        else if ((sr.def.checkCompOff(v, id, fromDayNum(dn), sr.params) || []).length) cost += sr.weight * 2;
+      }
+      return cost;
+    };
+    const runExcess = (v, id) => {
+      let n = 0;
+      for (const r of demandRules) for (const x of r.def.compOffDemand(v, id, r.params)) n += x.len - x.max;
+      return n;
+    };
+
+    // 1) 休日勤務などで「1日ずつ」発生する代休（期限の早いものから）
+    for (const r of creditRules) {
+      for (const p of ctx.staff) {
+        if (!p.active) continue;
+        const skipped = new Set();
+        for (let guard = 0; guard < 60; guard++) {
+          const unmet = R.unmetCompOffCredits(r.def.compOffCredits(makeView(ctx, st, null), p.id, r.params), [...st.compOff.get(p.id)])
+            .filter((c) => !skipped.has(c.day) && c.to >= ctx.first && c.day <= ctx.last)
+            .sort((a, b) => a.to - b.to || a.day - b.day);
+          if (!unmet.length) break;
+          const c = unmet[0];
+          let best = null;
+          for (let dn = Math.max(c.from, ctx.first); dn <= Math.min(c.to, ctx.last); dn++) {
+            if (!compOffBasicOk(ctx, st, p.id, dn)) continue;
+            if (compOffViolations(ctx, st, p.id, dn, hard).length) continue;
+            st.compOff.get(p.id).add(dn);
+            const v = makeView(ctx, st, null);
+            // 努力目標 → 連続勤務の解消 → 同じ日に代休が重ならない → 早い日 の順に良い日を選ぶ
+            const key = softCost(v, p.id, dn) * 10 + runExcess(v, p.id) * 50 + v.compOffOn(fromDayNum(dn)).length * 3 + (dn - c.from) * 0.05;
+            st.compOff.get(p.id).delete(dn);
+            if (!best || key < best.key) best = { dn, key };
+          }
+          if (!best) {
+            skipped.add(c.day);
+            const cross = c.to > ctx.last;
+            notes.push({
+              staffId: p.id, ruleId: r.id, ruleName: r.name, crossMonth: cross || c.day < ctx.first,
+              message: p.name + 'さん ' + c.label + 'の代休: ' + (cross ? '今月内に置ける日がないため、翌月の当直表を作るときに翌月の日へ入ります' : '期限（' + r.params.after + '日以内）までに、代休の条件を満たす日がありません'),
+            });
+            continue;
+          }
+          st.compOff.get(p.id).add(best.dn);
+        }
+      }
+    }
+
+    // 2) 連続勤務の上限を超える区間を解消する代休
     for (const r of demandRules) {
       for (const p of ctx.staff) {
         if (!p.active) continue;
@@ -555,11 +610,7 @@
             st.compOff.get(p.id).add(dn);
             const v = makeView(ctx, st, null);
             const after = r.def.compOffDemand(v, p.id, r.params);
-            let cost = 0;
-            for (const sr of soft) {
-              if (sr.def.costCompOff) cost += sr.weight * sr.def.costCompOff(v, p.id, fromDayNum(dn), sr.params);
-              else if ((sr.def.checkCompOff(v, p.id, fromDayNum(dn), sr.params) || []).length) cost += sr.weight * 2;
-            }
+            const cost = softCost(v, p.id, dn);
             st.compOff.get(p.id).delete(dn);
             const excess = after.reduce((a, x) => a + (x.len - x.max), 0);
             const key = after.length * 1000 + excess * 50 + cost + v.compOffOn(fromDayNum(dn)).length * 0.5;
@@ -648,7 +699,7 @@
       }
       let score = improve(ctx, st, freeSlots, opts.passes);
       // 代休まで入れてみて、代休を置けない連続勤務が残る案は不利にする（今月内で解消できるはずの区間のみ）
-      if (ctx.rules.some((r) => r.def.compOffDemand)) {
+      if (ctx.rules.some((r) => r.def.compOffDemand || r.def.compOffCredits)) {
         const trial = cloneState(st);
         const notes = placeCompOffs(ctx, trial);
         score += notes.filter((n) => !n.crossMonth).length * W.HARD_FINAL;
