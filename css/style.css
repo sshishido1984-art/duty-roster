@@ -311,3 +311,9 @@ table.staff select[data-field="dept"] { width: 100%; }
 .req-palette .pal.active { outline: 2px solid var(--accent); background: var(--accent-soft); }
 .requests td.req.wishNight { background: #e8ecf7; }
 .requests td.req.wishNight button, .mark-wishNight { color: #2f4a8a; }
+
+/* サンプル職員 */
+.sample-row { display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.sample-n { display: inline-flex; align-items: center; gap: .3rem; }
+.sample-n input { width: 4.5em; }
+.empty .empty-sample { display: flex; justify-content: center; margin-top: .8rem; }

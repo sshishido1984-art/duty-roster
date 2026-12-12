@@ -233,7 +233,22 @@
   function emptyStaffNotice() {
     return '<div class="empty"><p>まだ職員が登録されていません。</p>' +
       '<button type="button" class="btn primary" data-action="goto-staff">職員を登録する</button> ' +
-      '<button type="button" class="btn" data-action="add-sample">サンプル職員10名で試す</button></div>';
+      '<div class="sample-row empty-sample">' + sampleControl() + '</div></div>';
+  }
+  /** サンプル職員の人数を入れて追加する入力欄（人数は前回の値を覚えておく） */
+  function sampleControl() {
+    return '<label class="sample-n">サンプル職員を <input type="number" id="sample-n" class="num-input" min="1" max="100" value="' + (ui.sampleN || 10) + '" aria-label="サンプル職員の人数"> 名</label> ' +
+      '<button type="button" class="btn" data-action="add-sample">追加して試す</button>';
+  }
+  /** 既存の名前と重ならないサンプル名（技師A〜Z、27人目からは 技師27 のように番号） */
+  function sampleNames(n) {
+    const used = new Set(state.staff.map((p) => p.name));
+    const out = [];
+    for (let i = 0; out.length < n && i < 1000; i++) {
+      const name = '技師' + (i < 26 ? String.fromCharCode(65 + i) : String(i + 1));
+      if (!used.has(name)) out.push(name);
+    }
+    return out;
   }
 
   // ---------------- 当直表 ----------------
@@ -881,7 +896,8 @@
     let html = '<section class="card"><h2>職員を追加</h2><p class="hint">1行に1名ずつ入力すると、まとめて追加できます。</p>' +
       '<p class="hint">「名前,部署」と書くと部署も一緒に登録できます（部署がまだなければ「部署」タブの一覧に追加されます）。</p>' +
       '<textarea id="new-staff" rows="3" placeholder="例）\n山田 太郎,病理\n佐藤 花子,生化学"></textarea>' +
-      '<div><button type="button" class="btn primary" data-action="add-staff">追加</button></div></section>';
+      '<div><button type="button" class="btn primary" data-action="add-staff">追加</button></div>' +
+      '<p class="hint sample-hint">動作を試すだけなら、人数を決めてサンプル職員（技師A、技師B…）をまとめて追加できます（あとで削除できます）。</p><div class="sample-row">' + sampleControl() + '</div></section>';
     if (state.staff.length === 0) return html + '<p class="hint">登録済みの職員はいません。</p>';
     html += '<section class="card wide"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
       '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
@@ -1072,10 +1088,14 @@
     switch (b.dataset.action) {
       case 'goto-staff': ui.tab = 'staff'; break;
       case 'goto-rules': ui.tab = 'rules'; break;
-      case 'add-sample':
-        addStaff(['技師A', '技師B', '技師C', '技師D', '技師E', '技師F', '技師G', '技師H', '技師I', '技師J']);
-        toast('サンプル職員を10名追加しました');
+      case 'add-sample': {
+        const el = document.getElementById('sample-n');
+        const n = Math.max(1, Math.min(100, Math.round(Number(el && el.value)) || 10));
+        ui.sampleN = n;
+        addStaff(sampleNames(n));
+        toast('サンプル職員を' + n + '名追加しました');
         break;
+      }
       case 'generate': generateNow(); return;
       case 'clear-unlocked':
         for (const k of Object.keys(md.assignments)) if (!md.locks[k]) delete md.assignments[k];
