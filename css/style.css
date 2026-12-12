@@ -318,3 +318,8 @@ table.staff select[data-field="dept"] { width: 100%; }
 .sample-n input { width: 4.5em; }
 .empty .empty-sample { display: flex; justify-content: center; margin-top: .8rem; }
 .app-version { margin-left: .5rem; font-size: .75rem; color: var(--ink-2); opacity: .8; }
+.inline-add { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.inline-add input[type="text"] { width: 14em; padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+table.staff select[data-field="empType"] { width: 100%; }
+table.staff select[data-field="dept"], table.staff select[data-field="empType"] { min-width: 7.5em; font: inherit; padding: .2rem .25rem; }
+table.staff input[data-field="name"] { min-width: 7rem; }

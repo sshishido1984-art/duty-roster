@@ -659,4 +659,24 @@ test('夜勤希望の日の休日日勤は、希望どおりとみなさない',
   }
 });
 
+console.log('雇用区分');
+test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に入らない・夜勤は月2回まで）', () => {
+  const staff = makeStaff(10, (i) => ({ empType: i < 3 ? 'e2' : 'e1' }));
+  const sel = { mode: 'empTypes', empTypes: ['e2'] };
+  assert.strictEqual(R.describeStaff(sel, { empTypeName: (id) => ({ e1: '正職員', e2: '嘱託職員' })[id] }), '嘱託職員');
+  const rules = S.defaultRules({}).concat([
+    R.createRule('forbid', { params: { staff: sel, types: ['holidayNight'] } }),
+    R.createRule('windowMax', { params: { staff: sel, max: 2, period: 'month', types: ['weekdayNight', 'holidayNight'] } }),
+  ]);
+  const input = baseInput({ staff, rules, empTypes: [{ id: 'e1', name: '正職員' }, { id: 'e2', name: '嘱託職員' }] });
+  const r = S.generate(input, { seed: 81 });
+  for (const [k, id] of Object.entries(r.assignments)) {
+    if (['p0', 'p1', 'p2'].includes(id)) assert.ok(!k.endsWith('holidayNight'), k + ' ' + id);
+  }
+  for (const id of ['p0', 'p1', 'p2']) {
+    const n = Object.entries(r.assignments).filter(([k, x]) => x === id && /Night$/.test(k)).length;
+    assert.ok(n <= 2, id + ' 夜勤' + n + '回');
+  }
+});
+
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

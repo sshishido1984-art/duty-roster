@@ -13,7 +13,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 5, settings, departments: [], staff: [], rules: S.defaultRules(settings), months: {} };
+    return { version: 5, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {} };
   }
 
   let storageOk = true;
@@ -46,7 +46,9 @@
       tags: Array.isArray(p.tags) ? p.tags.map(String) : [],
       workDows: Array.isArray(p.workDows) ? p.workDows.map(Number) : DEFAULT_WORK_DOWS.slice(),
       dept: p.dept ? String(p.dept) : '',
+      empType: p.empType ? String(p.empType) : '',
     })) : [];
+    st.empTypes = Array.isArray(obj.empTypes) ? obj.empTypes.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [];
     st.departments = Array.isArray(obj.departments) ? obj.departments.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [];
     // 旧版（条件の仕組みがない版）は、勤務間隔などの設定から条件を作る
     st.rules = Array.isArray(obj.rules) ? obj.rules : S.defaultRules(st.settings);
@@ -105,7 +107,17 @@
     if (!d) { d = { id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n }; state.departments.push(d); }
     return d.id;
   }
-  const H_NAMES = { staffName, deptName };
+  function empTypeById(id) { return (state.empTypes || []).find((d) => d.id === id); }
+  function empTypeName(id) { const d = empTypeById(id); return d ? d.name : '（削除済みの区分）'; }
+  function findOrAddEmpType(name) {
+    const n = String(name || '').trim();
+    if (!n) return '';
+    let d = state.empTypes.find((x) => x.name === n);
+    if (!d) { d = { id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n }; state.empTypes.push(d); }
+    return d.id;
+  }
+  const EMP_PRESET = ['正職員', '嘱託職員', 'パート職員', '臨時職員'];
+  const H_NAMES = { staffName, deptName, empTypeName };
   function mdLabel(date) { return Number(date.slice(5, 7)) + '/' + Number(date.slice(8)); }
 
   // ---------------- 割当エンジンへの入力 ----------------
@@ -156,7 +168,7 @@
       compOff[p.id] = (md.compOff[p.id] || []).concat(adj.compOff[p.id] || []);
     }
     return {
-      year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, settings: state.settings, rules: state.rules,
+      year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, empTypes: state.empTypes, settings: state.settings, rules: state.rules,
       unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, assignments: md.assignments, locks: md.locks,
       leave, compOff, external: adj.external, priorCounts: priorCounts(),
     };
@@ -778,12 +790,14 @@
       case 'staff': {
         const v = value || { mode: 'all', tags: [], ids: [] };
         const tags = allTags();
-        return wrap('<select name="' + name + '__mode">' + [['all', '全員'], ['depts', '部署を選ぶ（複数なら合わせて数える）'], ['tags', 'タグを持つ職員'], ['notTags', 'タグを持たない職員'], ['staff', '職員を個別に選ぶ']]
+        return wrap('<select name="' + name + '__mode">' + [['all', '全員'], ['depts', '部署を選ぶ（複数なら合わせて数える）'], ['empTypes', '雇用区分を選ぶ（嘱託職員など）'], ['tags', 'タグを持つ職員'], ['notTags', 'タグを持たない職員'], ['staff', '職員を個別に選ぶ']]
           .map(([k, l]) => '<option value="' + k + '"' + (v.mode === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
           '<div class="chips sel-tags">' + (tags.length ? tags.map((t) => '<label class="check-inline"><input type="checkbox" name="' + name + '__tags" value="' + esc(t) + '"' + ((v.tags || []).includes(t) ? ' checked' : '') + '> ' + esc(t) + '</label>').join('')
             : '<span class="hint">タグがまだありません。「職員」タブで職員にタグ（例: 新人、経験者）を付けると選べます。</span>') + '</div>' +
           '<div class="chips sel-depts">' + (state.departments.length ? state.departments.map((d) => '<label class="check-inline"><input type="checkbox" name="' + name + '__depts" value="' + esc(d.id) + '"' + ((v.depts || []).includes(d.id) ? ' checked' : '') + '> ' + esc(d.name) + '</label>').join('')
             : '<span class="hint">部署がまだありません。「部署」タブで登録してください。</span>') + '</div>' +
+          '<div class="chips sel-emptypes">' + (state.empTypes.length ? state.empTypes.map((d) => '<label class="check-inline"><input type="checkbox" name="' + name + '__empTypes" value="' + esc(d.id) + '"' + ((v.empTypes || []).includes(d.id) ? ' checked' : '') + '> ' + esc(d.name) + '</label>').join('')
+            : '<span class="hint">雇用区分がまだありません。「職員」タブで登録してください。</span>') + '</div>' +
           '<div class="chips sel-staff">' + state.staff.map((s) => '<label class="check-inline"><input type="checkbox" name="' + name + '__ids" value="' + esc(s.id) + '"' + ((v.ids || []).includes(s.id) ? ' checked' : '') + '> ' + esc(s.name) + '</label>').join('') + '</div>');
       }
       default:
@@ -819,7 +833,7 @@
         case 'days': params[pd.key] = { kind: fd.get(name + '__kind') || 'any', dows: fd.getAll(name + '__dows').map(Number) }; break;
         case 'namedDates': params[pd.key] = parseCustomHolidays(String(fd.get(name) || '')).out; break;
         case 'dates': params[pd.key] = String(fd.get(name) || '').split(/[\s,、]+/).map((s) => s.trim()).filter((s) => /^(\d{4}-)?\d{2}-\d{2}$/.test(s)); break;
-        case 'staff': params[pd.key] = { mode: fd.get(name + '__mode') || 'all', tags: fd.getAll(name + '__tags'), ids: fd.getAll(name + '__ids'), depts: fd.getAll(name + '__depts') }; break;
+        case 'staff': params[pd.key] = { mode: fd.get(name + '__mode') || 'all', tags: fd.getAll(name + '__tags'), ids: fd.getAll(name + '__ids'), depts: fd.getAll(name + '__depts'), empTypes: fd.getAll(name + '__empTypes') }; break;
         default: break;
       }
     }
@@ -840,6 +854,7 @@
         row.querySelector('.sel-tags').hidden = !(mode.value === 'tags' || mode.value === 'notTags');
         row.querySelector('.sel-staff').hidden = mode.value !== 'staff';
         row.querySelector('.sel-depts').hidden = mode.value !== 'depts';
+        row.querySelector('.sel-emptypes').hidden = mode.value !== 'empTypes';
       }
     });
     // 項目の定義に showIf(params) があれば、条件に合うときだけ表示する
@@ -894,16 +909,17 @@
   // ---------------- 職員 ----------------
   function renderStaff() {
     let html = '<section class="card"><h2>職員を追加</h2><p class="hint">1行に1名ずつ入力すると、まとめて追加できます。</p>' +
-      '<p class="hint">「名前,部署」と書くと部署も一緒に登録できます（部署がまだなければ「部署」タブの一覧に追加されます）。</p>' +
-      '<textarea id="new-staff" rows="3" placeholder="例）\n山田 太郎,病理\n佐藤 花子,生化学"></textarea>' +
+      '<p class="hint">「名前,部署,雇用区分」と書くと部署・雇用区分も一緒に登録できます（どちらも省略可。一覧になければ追加されます）。</p>' +
+      '<textarea id="new-staff" rows="3" placeholder="例）\n山田 太郎,病理,正職員\n佐藤 花子,生化学,嘱託職員"></textarea>' +
       '<div><button type="button" class="btn primary" data-action="add-staff">追加</button></div>' +
       '<p class="hint sample-hint">動作を試すだけなら、人数を決めてサンプル職員（技師A、技師B…）をまとめて追加できます（あとで削除できます）。</p><div class="sample-row">' + sampleControl() + '</div></section>';
+    html += renderEmpTypes();
     if (state.staff.length === 0) return html + '<p class="hint">登録済みの職員はいません。</p>';
     html += '<section class="card wide"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
       '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
       '<b>出勤曜日</b>は連続勤務の計算に使います（祝日・施設休日は自動で休みになります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
-      '<th>月上限</th><th>部署</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
+      '<th>月上限</th><th>部署</th><th>雇用区分</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
     state.staff.forEach((p, idx) => {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
       html += '<tr' + (p.active ? '' : ' class="inactive"') + '>' +
@@ -911,6 +927,7 @@
         TYPES.map((t) => '<td class="center"><input type="checkbox" data-field="type" data-type="' + t.id + '" data-staff="' + esc(p.id) + '"' + (p.types[t.id] ? ' checked' : '') + ' aria-label="' + esc(t.label) + '"></td>').join('') +
         '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.maxPerMonth ?? '') + '" data-field="max" data-staff="' + esc(p.id) + '" aria-label="月上限"></td>' +
         '<td>' + deptSelect(p) + '</td>' +
+        '<td>' + empTypeSelect(p) + '</td>' +
         '<td><input type="text" class="tags-input" value="' + esc((p.tags || []).join('、')) + '" data-field="tags" data-staff="' + esc(p.id) + '" placeholder="新人、細胞診" aria-label="タグ"></td>' +
         '<td class="nowrap dows">' + [1, 2, 3, 4, 5, 6, 0].map((d) => '<label title="' + DOW[d] + '曜"><input type="checkbox" data-field="dow" data-dow="' + d + '" data-staff="' + esc(p.id) + '"' + (dows.includes(d) ? ' checked' : '') + '>' + DOW[d] + '</label>').join('') + '</td>' +
         '<td class="center"><input type="checkbox" data-field="active" data-staff="' + esc(p.id) + '"' + (p.active ? ' checked' : '') + ' aria-label="在籍"></td>' +
@@ -925,12 +942,37 @@
     // 1行に「名前」または「名前,部署」（カンマ・タブ区切り）。部署がマスタになければ追加する
     const list = names.map((s) => s.trim()).filter(Boolean);
     for (const line of list) {
-      const [name, dept] = line.split(/\s*[\t,，]\s*/);
+      const [name, dept, emp] = line.split(/\s*[\t,，]\s*/);
       if (!name) continue;
-      state.staff.push({ id: uid(), name, active: true, maxPerMonth: null, types: { weekdayNight: true, holidayDay: true, holidayNight: true }, tags: [], workDows: DEFAULT_WORK_DOWS.slice(), dept: findOrAddDept(dept) });
+      state.staff.push({ id: uid(), name, active: true, maxPerMonth: null, types: { weekdayNight: true, holidayDay: true, holidayNight: true }, tags: [], workDows: DEFAULT_WORK_DOWS.slice(), dept: findOrAddDept(dept), empType: findOrAddEmpType(emp) });
     }
     save();
     return list.length;
+  }
+
+  // ---------------- 雇用区分 ----------------
+  function empTypeSelect(p) {
+    return '<select data-field="empType" data-staff="' + esc(p.id) + '" aria-label="雇用区分"><option value="">（未設定）</option>' +
+      state.empTypes.map((d) => '<option value="' + esc(d.id) + '"' + (p.empType === d.id ? ' selected' : '') + '>' + esc(d.name) + '</option>').join('') +
+      (p.empType && !empTypeById(p.empType) ? '<option value="' + esc(p.empType) + '" selected>（削除済みの区分）</option>' : '') + '</select>';
+  }
+  function renderEmpTypes() {
+    const list = state.empTypes;
+    const count = (id) => state.staff.filter((p) => p.empType === id).length;
+    let html = '<section class="card"><h2>雇用区分</h2>' +
+      '<p class="hint">正職員・嘱託職員・パートなどの区分を登録し、下の職員一覧の「雇用区分」で選びます。条件の「対象の職員」で「雇用区分を選ぶ」にすると、区分ごとに条件を付けられます（例: 嘱託職員は休日夜勤に入らない、パート職員の夜勤は月2回まで）。</p>' +
+      '<div class="inline-add"><input type="text" id="new-emptype" placeholder="区分名（例: 再雇用職員）" aria-label="追加する雇用区分"> ' +
+      '<button type="button" class="btn primary small" data-action="add-emptype">追加</button> ' +
+      '<button type="button" class="btn small" data-action="preset-emptype">よく使う区分（' + EMP_PRESET.join('・') + '）を入れる</button></div>';
+    if (list.length) {
+      html += '<table class="depts"><thead><tr><th>区分名</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
+        '<tr><td><input type="text" value="' + esc(d.name) + '" data-emp-field="name" data-emp="' + esc(d.id) + '" aria-label="区分名"></td>' +
+        '<td class="num">' + count(d.id) + '名</td>' +
+        '<td class="nowrap"><button type="button" class="btn small ghost" data-action="move-emptype" data-dir="-1" data-emp="' + esc(d.id) + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
+        '<button type="button" class="btn small ghost" data-action="move-emptype" data-dir="1" data-emp="' + esc(d.id) + '"' + (i === list.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
+        '<button type="button" class="btn small danger" data-action="delete-emptype" data-emp="' + esc(d.id) + '">削除</button></td></tr>').join('') + '</tbody></table>';
+    }
+    return html + '</section>';
   }
 
   // ---------------- 部署 ----------------
@@ -1126,6 +1168,35 @@
         toast(n ? n + '名追加しました' : '名前を入力してください');
         break;
       }
+      case 'add-emptype': case 'preset-emptype': {
+        const names = b.dataset.action === 'preset-emptype' ? EMP_PRESET : [document.getElementById('new-emptype').value];
+        const before = state.empTypes.length;
+        names.forEach(findOrAddEmpType);
+        const n = state.empTypes.length - before;
+        save(); toast(n ? n + '区分を追加しました' : '追加する区分がありません（同じ名前は追加しません）');
+        break;
+      }
+      case 'move-emptype': {
+        const i = state.empTypes.findIndex((d) => d.id === b.dataset.emp);
+        const j = i + Number(b.dataset.dir);
+        if (i < 0 || j < 0 || j >= state.empTypes.length) return;
+        [state.empTypes[i], state.empTypes[j]] = [state.empTypes[j], state.empTypes[i]];
+        save();
+        break;
+      }
+      case 'delete-emptype': {
+        const d = empTypeById(b.dataset.emp);
+        if (!d) return;
+        const n = state.staff.filter((p) => p.empType === d.id).length;
+        if (!confirm('雇用区分「' + d.name + '」を削除しますか？' + (n ? '\nこの区分の職員 ' + n + '名は「未設定」になります。' : '') + '\n条件の対象からも外れます。')) return;
+        state.empTypes = state.empTypes.filter((x) => x.id !== d.id);
+        for (const p of state.staff) if (p.empType === d.id) p.empType = '';
+        for (const r of state.rules) {
+          for (const v of Object.values(r.params || {})) if (v && typeof v === 'object' && Array.isArray(v.empTypes)) v.empTypes = v.empTypes.filter((x) => x !== d.id);
+        }
+        afterRulesChanged();
+        break;
+      }
       case 'add-depts': case 'preset-depts': {
         const names = b.dataset.action === 'preset-depts' ? DEPT_PRESET : document.getElementById('new-depts').value.split(/\r?\n/);
         const before = state.departments.length;
@@ -1265,6 +1336,12 @@
       if (r) { r.enabled = el.checked; afterRulesChanged(); render(); }
       return;
     }
+    if (el.dataset.empField) {
+      const d = empTypeById(el.dataset.emp);
+      if (d && el.value.trim()) d.name = el.value.trim();
+      save(); render();
+      return;
+    }
     if (el.dataset.deptField) {
       const d = deptById(el.dataset.dept);
       if (d && el.value.trim()) d.name = el.value.trim();
@@ -1296,6 +1373,7 @@
       if (el.dataset.field === 'active') p.active = el.checked;
       if (el.dataset.field === 'max') p.maxPerMonth = el.value === '' ? null : Math.max(0, Number(el.value));
       if (el.dataset.field === 'dept') p.dept = el.value;
+      if (el.dataset.field === 'empType') p.empType = el.value;
       if (el.dataset.field === 'tags') p.tags = [...new Set(el.value.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean))];
       if (el.dataset.field === 'dow') {
         const d = Number(el.dataset.dow);
