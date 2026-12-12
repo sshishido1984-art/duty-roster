@@ -48,7 +48,11 @@
       dept: p.dept ? String(p.dept) : '',
       empType: p.empType ? String(p.empType) : '',
     })) : [];
-    st.empTypes = Array.isArray(obj.empTypes) ? obj.empTypes.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [];
+    st.empTypes = Array.isArray(obj.empTypes) ? obj.empTypes.filter((d) => d && d.id).map((d) => ({
+      id: String(d.id), name: String(d.name || ''),
+      // 区分の既定の出勤曜日（null = 指定なし）。旧データでは正職員・正規職員だけ月〜金にする
+      workDows: Array.isArray(d.workDows) ? d.workDows.map(Number) : d.workDows === null ? null : defaultEmpDows(String(d.name || '')),
+    })) : [];
     st.departments = Array.isArray(obj.departments) ? obj.departments.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [];
     // 旧版（条件の仕組みがない版）は、勤務間隔などの設定から条件を作る
     st.rules = Array.isArray(obj.rules) ? obj.rules : S.defaultRules(st.settings);
@@ -109,12 +113,19 @@
   }
   function empTypeById(id) { return (state.empTypes || []).find((d) => d.id === id); }
   function empTypeName(id) { const d = empTypeById(id); return d ? d.name : '（削除済みの区分）'; }
+  /** 区分名から既定の出勤曜日を決める: 正職員・正規職員は月〜金、それ以外は指定なし（職員ごとに設定） */
+  function defaultEmpDows(name) { return /^正(規)?職員$/.test(String(name).trim()) ? [1, 2, 3, 4, 5] : null; }
   function findOrAddEmpType(name) {
     const n = String(name || '').trim();
     if (!n) return '';
     let d = state.empTypes.find((x) => x.name === n);
-    if (!d) { d = { id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n }; state.empTypes.push(d); }
+    if (!d) { d = { id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n, workDows: defaultEmpDows(n) }; state.empTypes.push(d); }
     return d.id;
+  }
+  /** 職員に、雇用区分の既定の出勤曜日を当てはめる（区分に指定がなければ何もしない） */
+  function applyEmpDows(p) {
+    const t = empTypeById(p.empType);
+    if (t && Array.isArray(t.workDows) && t.workDows.length) p.workDows = t.workDows.slice().sort();
   }
   const EMP_PRESET = ['正職員', '嘱託職員', 'パート職員', '臨時職員'];
   const H_NAMES = { staffName, deptName, empTypeName };
@@ -269,7 +280,7 @@
     for (const p of list) {
       let c = false;
       if (!p.dept || !deptById(p.dept)) { p.dept = depts[di++ % depts.length].id; c = true; }
-      if (!p.empType || !empTypeById(p.empType)) { const k = ei++ % 10; p.empType = k === 3 ? shokutaku : k === 6 ? part : regular; c = true; }
+      if (!p.empType || !empTypeById(p.empType)) { const k = ei++ % 10; p.empType = k === 3 ? shokutaku : k === 6 ? part : regular; applyEmpDows(p); c = true; }
       if (c) changed++;
     }
     return changed;
@@ -969,6 +980,7 @@
       const [name, dept, emp] = line.split(/\s*[\t,，]\s*/);
       if (!name) continue;
       state.staff.push({ id: uid(), name, active: true, maxPerMonth: null, types: { weekdayNight: true, holidayDay: true, holidayNight: true }, tags: [], workDows: DEFAULT_WORK_DOWS.slice(), dept: findOrAddDept(dept), empType: findOrAddEmpType(emp) });
+      applyEmpDows(state.staff[state.staff.length - 1]);
     }
     save();
     return list.length;
@@ -989,9 +1001,12 @@
       '<button type="button" class="btn primary small" data-action="add-emptype">追加</button> ' +
       '<button type="button" class="btn small" data-action="preset-emptype">よく使う区分（' + EMP_PRESET.join('・') + '）を入れる</button></div>';
     if (list.length) {
-      html += '<table class="depts"><thead><tr><th>区分名</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
+      html += '<p class="hint"><b>出勤曜日の既定</b>: チェックした曜日が、その区分を選んだ職員の出勤曜日に自動で入ります（正職員は月〜金）。何もチェックしなければ「指定なし」で、職員ごとに設定します。既定を変えたら「この区分の職員に反映」で、登録済みの職員にもまとめて反映できます。</p>' +
+        '<table class="depts emptypes"><thead><tr><th>区分名</th><th>出勤曜日の既定</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
         '<tr><td><input type="text" value="' + esc(d.name) + '" data-emp-field="name" data-emp="' + esc(d.id) + '" aria-label="区分名"></td>' +
-        '<td class="num">' + count(d.id) + '名</td>' +
+        '<td class="nowrap dows">' + [1, 2, 3, 4, 5, 6, 0].map((w) => '<label title="' + DOW[w] + '曜"><input type="checkbox" data-emp-field="dow" data-dow="' + w + '" data-emp="' + esc(d.id) + '"' + ((d.workDows || []).includes(w) ? ' checked' : '') + '>' + DOW[w] + '</label>').join('') +
+          (Array.isArray(d.workDows) && d.workDows.length ? '' : ' <small class="hint">指定なし</small>') + '</td>' +
+        '<td class="num">' + count(d.id) + '名' + (count(d.id) && Array.isArray(d.workDows) && d.workDows.length ? ' <button type="button" class="btn small" data-action="apply-emp-dows" data-emp="' + esc(d.id) + '">この区分の職員に反映</button>' : '') + '</td>' +
         '<td class="nowrap"><button type="button" class="btn small ghost" data-action="move-emptype" data-dir="-1" data-emp="' + esc(d.id) + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
         '<button type="button" class="btn small ghost" data-action="move-emptype" data-dir="1" data-emp="' + esc(d.id) + '"' + (i === list.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
         '<button type="button" class="btn small danger" data-action="delete-emptype" data-emp="' + esc(d.id) + '">削除</button></td></tr>').join('') + '</tbody></table>';
@@ -1212,6 +1227,17 @@
         save(); toast(n ? n + '区分を追加しました' : '追加する区分がありません（同じ名前は追加しません）');
         break;
       }
+      case 'apply-emp-dows': {
+        const d = empTypeById(b.dataset.emp);
+        if (!d || !Array.isArray(d.workDows) || !d.workDows.length) return;
+        const targets = state.staff.filter((p) => p.empType === d.id);
+        const label = [1, 2, 3, 4, 5, 6, 0].filter((w) => d.workDows.includes(w)).map((w) => DOW[w]).join('・');
+        if (!confirm('「' + d.name + '」の職員 ' + targets.length + '名の出勤曜日を「' + label + '」にします。よろしいですか？')) return;
+        targets.forEach(applyEmpDows);
+        if (hasCompOffRule()) refreshCompOff();
+        save(); toast(targets.length + '名の出勤曜日を変更しました');
+        break;
+      }
       case 'move-emptype': {
         const i = state.empTypes.findIndex((d) => d.id === b.dataset.emp);
         const j = i + Number(b.dataset.dir);
@@ -1374,7 +1400,12 @@
     }
     if (el.dataset.empField) {
       const d = empTypeById(el.dataset.emp);
-      if (d && el.value.trim()) d.name = el.value.trim();
+      if (d && el.dataset.empField === 'dow') {
+        const set = new Set(d.workDows || []);
+        const w = Number(el.dataset.dow);
+        if (el.checked) set.add(w); else set.delete(w);
+        d.workDows = set.size ? [...set].sort() : null;
+      } else if (d && el.value.trim()) d.name = el.value.trim();
       save(); render();
       return;
     }
@@ -1409,7 +1440,7 @@
       if (el.dataset.field === 'active') p.active = el.checked;
       if (el.dataset.field === 'max') p.maxPerMonth = el.value === '' ? null : Math.max(0, Number(el.value));
       if (el.dataset.field === 'dept') p.dept = el.value;
-      if (el.dataset.field === 'empType') p.empType = el.value;
+      if (el.dataset.field === 'empType') { p.empType = el.value; applyEmpDows(p); }
       if (el.dataset.field === 'tags') p.tags = [...new Set(el.value.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean))];
       if (el.dataset.field === 'dow') {
         const d = Number(el.dataset.dow);
