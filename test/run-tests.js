@@ -471,4 +471,55 @@ test('自動作成: 休日勤務の代休が全員分入り、必須の違反が
   assert.ok(total >= holidayDuty, total + ' < ' + holidayDuty);
 });
 
+test('汎用設定: 土日祝だけを休みの日にすると、出勤しない平日の勤務には代休が付かない', () => {
+  const staff = makeStaff(10, (i) => (i === 0 ? { workDows: [1, 2, 4, 5] } : {})); // p0 は水曜が休み
+  const mk = (kinds) => withRules([]).filter((r) => r.type !== 'consecutiveWork')
+    .map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { offKinds: kinds }) }) : r));
+  const asg = { '2026-12-09|weekdayNight': 'p0' }; // 水曜夜勤
+  const a = S.recomputeCompOffs(baseInput({ staff, rules: mk(['sat', 'sun', 'national', 'custom', 'personal']), assignments: asg }));
+  const b = S.recomputeCompOffs(baseInput({ staff, rules: mk(['sat', 'sun', 'national']), assignments: asg }));
+  assert.strictEqual((a.compOff.p0 || []).length, 1);
+  assert.strictEqual((b.compOff.p0 || []).length, 0);
+});
+test('汎用設定: 勤務1回ごと（土曜夜勤 → 1日）・1回につき2日', () => {
+  const mk = (extra) => withRules([]).filter((r) => r.type !== 'consecutiveWork')
+    .map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, extra) }) : r));
+  const asg = { '2026-12-05|holidayNight': 'p0', '2026-12-06|holidayDay': 'p1' };
+  const a = S.recomputeCompOffs(baseInput({ rules: mk({ unit: 'perShift' }), assignments: asg }));
+  assert.deepStrictEqual(compOffCount(a), { p0: 1, p1: 1 });
+  const b = S.recomputeCompOffs(baseInput({ rules: mk({ unit: 'perShift', amount: 2 }), assignments: asg }));
+  assert.deepStrictEqual(compOffCount(b), { p0: 2, p1: 2 });
+});
+test('汎用設定: 期限「同じ月のうち」・勤務の前にも取れる', () => {
+  const mk = (extra) => withRules([]).filter((r) => r.type !== 'consecutiveWork')
+    .map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, extra) }) : r));
+  const asg = { '2026-12-26|holidayNight': 'p0' };
+  const a = S.recomputeCompOffs(baseInput({ rules: mk({ deadline: 'month' }), assignments: asg }));
+  assert.ok(a.compOff.p0.every((c) => c.date > '2026-12-27' && c.date <= '2026-12-31'), JSON.stringify(a.compOff));
+  // 12/28〜31 を休みにすると今月内に置けず、期限が今月なので翌月には回らない（違反として残る）
+  const leave = { p0: ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31'] };
+  const b = S.recomputeCompOffs(baseInput({ leave, rules: mk({ deadline: 'month' }), assignments: asg }));
+  assert.ok(b.compOffNotes.length === 2 && b.compOffNotes.every((n) => !n.crossMonth), JSON.stringify(b.compOffNotes));
+  // 勤務の7日前から取ってよいなら、12/21〜25 にも置ける
+  const c = S.recomputeCompOffs(baseInput({ leave, rules: mk({ deadline: 'month', before: 7 }), assignments: asg }));
+  assert.strictEqual(c.compOff.p0.length, 2);
+  assert.ok(c.compOff.p0.every((x) => x.date >= '2026-12-19' && x.date < '2026-12-26'));
+});
+test('汎用設定: 条件を複数作ると代休は合計される（タグ「部門A」は休日夜勤で代休を1日追加）', () => {
+  const staff = makeStaff(10, (i) => ({ tags: i < 5 ? ['部門A'] : [] }));
+  const rules = withRules([['holidayCompOff', { params: { types: ['holidayNight'], countAke: false, staff: { mode: 'tags', tags: ['部門A'], ids: [] } } }]])
+    .filter((r) => r.type !== 'consecutiveWork');
+  const asg = { '2026-12-05|holidayNight': 'p0', '2026-12-12|holidayNight': 'p6' };
+  const r = S.recomputeCompOffs(baseInput({ staff, rules, assignments: asg }));
+  assert.deepStrictEqual(compOffCount(r), { p0: 3, p6: 2 });
+  const v = S.validate(baseInput({ staff, rules, assignments: asg, compOff: r.compOff }));
+  assert.ok(!v.issues.some((i) => i.message.includes('代休が入っていません')), JSON.stringify(v.issues.filter((i) => i.level !== 'warn').map((i) => i.message)));
+});
+test('古い設定（新しい項目なし）でも、土曜夜勤 → 2日のまま', () => {
+  const rules = [R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30 } })];
+  rules[0].params = { countStart: true, countAke: true, after: 30 };
+  const r = S.recomputeCompOffs(baseInput({ rules, assignments: { '2026-12-05|holidayNight': 'p0' } }));
+  assert.deepStrictEqual(compOffCount(r), { p0: 2 });
+});
+
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

@@ -695,6 +695,8 @@
         return '<div class="field-row" data-param="' + esc(pd.key) + '"><label class="check"><input type="checkbox" name="' + name + '"' + (value ? ' checked' : '') + '> ' + esc(pd.label) + '</label>' + help + '</div>';
       case 'select':
         return wrap('<select name="' + name + '">' + pd.options.map((o) => '<option value="' + esc(o.value) + '"' + (o.value === value ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>');
+      case 'multi':
+        return wrap('<div class="chips">' + pd.options.map((o) => '<label class="check-inline"><input type="checkbox" name="' + name + '" value="' + esc(o.value) + '"' + ((value || []).includes(o.value) ? ' checked' : '') + '> ' + esc(o.label) + '</label>').join('') + '</div>');
       case 'types':
         return wrap('<div class="chips">' + TYPES.map((t) => '<label class="check-inline"><input type="checkbox" name="' + name + '" value="' + t.id + '"' + ((value || []).includes(t.id) ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') + '</div>' +
           '<span class="hint">何も選ばなければ、すべての勤務が対象です。</span>');
@@ -745,7 +747,7 @@
         case 'number': params[pd.key] = Number(fd.get(name)) || 0; break;
         case 'bool': params[pd.key] = fd.get(name) === 'on'; break;
         case 'select': params[pd.key] = fd.get(name); break;
-        case 'types': params[pd.key] = fd.getAll(name); break;
+        case 'types': case 'multi': params[pd.key] = fd.getAll(name); break;
         case 'days': params[pd.key] = { kind: fd.get(name + '__kind') || 'any', dows: fd.getAll(name + '__dows').map(Number) }; break;
         case 'dates': params[pd.key] = String(fd.get(name) || '').split(/[\s,、]+/).map((s) => s.trim()).filter((s) => /^(\d{4}-)?\d{2}-\d{2}$/.test(s)); break;
         case 'staff': params[pd.key] = { mode: fd.get(name + '__mode') || 'all', tags: fd.getAll(name + '__tags'), ids: fd.getAll(name + '__ids') }; break;
@@ -770,8 +772,12 @@
         row.querySelector('.sel-staff').hidden = mode.value !== 'staff';
       }
     });
-    const days = form.querySelector('[data-param="days"]');
-    if (days && rule.params.period) days.hidden = rule.params.period !== 'days';
+    // 項目の定義に showIf(params) があれば、条件に合うときだけ表示する
+    for (const pd of def.params) {
+      if (typeof pd.showIf !== 'function') continue;
+      const row = form.querySelector('[data-param="' + pd.key + '"]');
+      if (row) row.hidden = !pd.showIf(rule.params);
+    }
   }
 
   function saveEditor() {

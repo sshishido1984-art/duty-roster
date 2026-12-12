@@ -95,7 +95,9 @@
    * {
    *   id, name, description, example,
    *   levels: ['hard','soft'],  defaultLevel, defaultWeight,
-   *   params: [{ key, label, type: 'int'|'number'|'bool'|'select'|'types'|'days'|'staff', default, min, max, options, help }],
+   *   params: [{ key, label, type: 'int'|'number'|'bool'|'select'|'multi'|'types'|'days'|'staff'|'dates', default, min, max, options, help }],
+   *            （multi は options から複数選ぶチェックボックス。値は選んだ value の配列）
+   *            showIf(params) → false のとき、その項目を入力画面で隠す（例: 期限の種類が「日数」のときだけ日数を出す）
    *   summary(params, h) → 画面に出す説明文
    *
    *   以下は必要なものだけ実装します（v は「いまの割当状況」を読むための窓口。scheduler.js の makeView を参照）
@@ -135,6 +137,7 @@
       case 'bool': return false;
       case 'select': return p.options[0].value;
       case 'types': return [];
+      case 'multi': return [];
       case 'days': return { kind: 'any', dows: [] };
       case 'staff': return { mode: 'all', tags: [], ids: [] };
       case 'dates': return [];
@@ -232,7 +235,7 @@
     params: [
       { key: 'max', label: '上限回数', type: 'int', min: 0, max: 31, default: 2 },
       { key: 'period', label: '期間', type: 'select', default: 'month', options: [{ value: 'month', label: 'その月' }, { value: 'days', label: '連続するN日間' }] },
-      { key: 'days', label: 'N（日間）', type: 'int', min: 2, max: 31, default: 7, help: '期間が「連続するN日間」のときに使います' },
+      { key: 'days', label: 'N（日間）', type: 'int', min: 2, max: 31, default: 7, showIf: (p) => p.period === 'days' },
       { key: 'types', label: '数える勤務', type: 'types' },
       { key: 'dayFilter', label: '数える日', type: 'days' },
       STAFF_PARAM,
@@ -470,7 +473,7 @@
     params: [
       { key: 'maxDays', label: '連続勤務の上限（日）', type: 'int', min: 1, max: 13, default: 6, help: '6 = 7日連続にはしない' },
       { key: 'autoCompOff', label: '上限を超えるときは代休を自動で入れる', type: 'bool', default: true, help: 'オフにすると、上限を超える夜勤・休日日勤そのものを入れません' },
-      { key: 'countTypes', label: '勤務日として数える勤務', type: 'types', help: '何も選ばなければ、すべて数えます' },
+      { key: 'countTypes', label: '勤務日として数える勤務', type: 'types' },
       { key: 'countPostNight', label: '夜勤明けの日も勤務日として数える', type: 'bool', default: true, help: '明けの日は朝まで勤務するため休日にはなりません。休日の確保を目的とする場合はオンのままにしてください' },
       STAFF_PARAM,
     ],
@@ -529,53 +532,90 @@
     return out;
   }
 
+  const OFF_KINDS = [
+    { value: 'sat', label: '土曜日' },
+    { value: 'sun', label: '日曜日' },
+    { value: 'national', label: '祝日・振替休日' },
+    { value: 'custom', label: '施設の休日（基本設定で登録した日）' },
+    { value: 'personal', label: 'その人の出勤しない平日（職員タブの出勤曜日以外）' },
+  ];
+  /** 年月日の文字列から、その月（＋months か月後）の末日の dayNum */
+  function monthEndNum(dateStr, months) {
+    const y = Number(dateStr.slice(0, 4)), m = Number(dateStr.slice(5, 7));
+    return Math.round(Date.UTC(y, m + (months || 0), 0) / 86400000);
+  }
+
   register({
     id: 'holidayCompOff',
     name: '休日勤務の代休',
-    description: 'もともと休みの日（土日祝・施設の休日・その人の出勤しない曜日）に勤務した日数だけ、代休を自動で入れます。夜勤は「入りの日」と「明けの日」をそれぞれ数えるので、土曜に夜勤に入ると（土曜・日曜の分で）代休が2日になります。',
-    example: '土曜夜勤 → 代休2日／日曜日勤 → 代休1日',
+    description: '休みの日に勤務したら、代休を自動で入れます。「どの日を休みの日とするか」「入りの日・明けの日を数えるか」「1日ごとか勤務1回ごとか」「何日分か」「いつまでに取るか」を選べます。部門や勤務ごとに条件を分けて複数作ることもでき、その場合は発生する代休を合計します。',
+    example: '土日祝の勤務 → 1日につき代休1日（土曜夜勤は土・日で2日、金曜夜勤・日曜夜勤は1日）',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
-    penaltyAlwaysWeighted: true,
     params: [
-      { key: 'countStart', label: '勤務の開始日（夜勤の入り・休日日勤の日）が休みの日なら1日', type: 'bool', default: true },
-      { key: 'countAke', label: '夜勤明けの日が休みの日なら1日', type: 'bool', default: true, help: '例: 金曜夜勤の明け（土曜）も1日に数えます。数えない場合はオフ' },
-      { key: 'after', label: '代休を取る期限（勤務の何日後まで）', type: 'int', min: 1, max: 90, default: 30, help: '今月内に入れられない分は、翌月の当直表を作るときに入ります' },
-      { key: 'types', label: '対象の勤務', type: 'types', help: '何も選ばなければ、すべての勤務が対象です' },
+      { key: 'offKinds', label: '休みの日とする日', type: 'multi', options: OFF_KINDS, default: ['sat', 'sun', 'national', 'custom', 'personal'],
+        help: '土曜が通常の出勤日の施設では「土曜日」を外してください' },
+      { key: 'countStart', label: '勤務の開始日（夜勤の入りの日・日勤の日）が休みの日なら数える', type: 'bool', default: true },
+      { key: 'countAke', label: '夜勤明けの日が休みの日なら数える', type: 'bool', default: true, help: 'オンなら土曜夜勤は土・日の2日分、金曜夜勤は明けの土曜の1日分' },
+      { key: 'unit', label: '数え方', type: 'select', default: 'perDay', options: [
+        { value: 'perDay', label: '休みの日1日ごと（土曜夜勤 → 2日分）' },
+        { value: 'perShift', label: '勤務1回ごと（入り・明けのどちらかが休みの日なら1回分）' },
+      ] },
+      { key: 'amount', label: '1日（1回）あたりの代休の日数', type: 'int', min: 1, max: 5, default: 1 },
+      { key: 'deadline', label: '代休を取る期限', type: 'select', default: 'days', options: [
+        { value: 'days', label: '勤務の後、決めた日数以内' },
+        { value: 'month', label: '勤務と同じ月のうち' },
+        { value: 'nextMonth', label: '勤務の翌月末まで' },
+      ] },
+      { key: 'after', label: '期限の日数（勤務の何日後まで）', type: 'int', min: 1, max: 90, default: 30, showIf: (p) => p.deadline === 'days' },
+      { key: 'before', label: '勤務の前に取ってもよい日数', type: 'int', min: 0, max: 60, default: 0, help: '0 = 勤務の後にだけ取る。例えば 7 にすると、勤務の7日前から代休にできます' },
+      { key: 'types', label: '対象の勤務', type: 'types' },
       STAFF_PARAM,
     ],
-    summary: (p, h) => describeStaff(p.staff, h) + 'が' + describeTypes(p.types) + 'で、もともと休みの日（' +
-      [p.countStart ? '入りの日' : '', p.countAke ? '明けの日' : ''].filter(Boolean).join('・') + '）に勤務したら、1日につき代休1日を' + p.after + '日以内に入れる',
-    /** その職員の「休日勤務の日」ごとに、代休が1日必要な期間を返す（前月・翌月の確定分の勤務も含む） */
+    summary(p, h) {
+      const kinds = OFF_KINDS.filter((k) => (p.offKinds || []).includes(k.value)).map((k) => k.label.replace(/（.*）/, ''));
+      const when = [p.countStart ? '開始日' : '', p.countAke ? '夜勤明けの日' : ''].filter(Boolean).join('・') || '（数える日なし）';
+      const dl = p.deadline === 'month' ? '同じ月のうちに' : p.deadline === 'nextMonth' ? '翌月末までに' : p.after + '日以内に';
+      return describeStaff(p.staff, h) + 'の' + describeTypes(p.types) + 'で、' + when + 'が「' + (kinds.join('・') || '（未選択）') + '」なら、' +
+        (p.unit === 'perShift' ? '勤務1回' : '1日') + 'につき代休' + p.amount + '日を' + dl + (p.before > 0 ? '（' + p.before + '日前から）' : '') + '入れる';
+    },
+    /** その職員に必要な代休 [{day, from, to, label}]（1件 = 代休1日。前月・翌月の確定分の勤務も含む） */
     compOffCredits(v, id, p) {
       const s = v.staff(id);
       if (!s || !s.active || !matchStaff(p.staff, s)) return [];
       const dows = Array.isArray(s.workDows) ? s.workDows : [1, 2, 3, 4, 5];
-      const dayOf = (dn) => v.dayInfoByNum(dn);
-      const out = [], seen = new Set();
-      const add = (dn, a, what) => {
-        if (seen.has(dn)) return;
-        const d = dayOf(dn);
-        if (!d.isHoliday && dows.includes(d.dow)) return;
-        seen.add(dn);
-        out.push({ day: dn, from: dn + 1, to: dn + p.after, get label() { return md(d.date) + '（' + DOW_JA[d.dow] + '）の' + what; } });
+      const kinds = new Set(p.offKinds || []);
+      const isOff = (d) => (kinds.has('sat') && d.dow === 6) || (kinds.has('sun') && d.dow === 0) || (kinds.has('national') && !!d.national) ||
+        (kinds.has('custom') && !!d.custom) || (kinds.has('personal') && d.dow >= 1 && d.dow <= 5 && !dows.includes(d.dow));
+      const out = [], seenDay = new Set();
+      const push = (baseDn, d, what) => {
+        const to = p.deadline === 'month' ? monthEndNum(d.date, 0) : p.deadline === 'nextMonth' ? monthEndNum(d.date, 1) : baseDn + p.after;
+        const from = p.before > 0 ? baseDn - p.before : baseDn + 1;
+        for (let k = 0; k < p.amount; k++) {
+          out.push({ day: baseDn, from, to, get label() { return md(d.date) + '（' + DOW_JA[d.dow] + '）の' + what + (p.amount > 1 ? '（' + (k + 1) + '日目）' : ''); } });
+        }
       };
-      for (const a of v.list(id)) {
+      for (const a of v.list(id).slice().sort((x, y) => x.dayNum - y.dayNum)) {
         if (!matchType(p.types, a.type)) continue;
-        if (p.countStart) add(a.dayNum, a, TYPE_LABEL[a.type]);
-        if (p.countAke && v.isOvernight(a.type)) add(a.dayNum + 1, a, TYPE_LABEL[a.type] + '明け');
+        const hits = [];
+        if (p.countStart) { const d = v.dayInfoByNum(a.dayNum); if (isOff(d)) hits.push({ dn: a.dayNum, d, what: TYPE_LABEL[a.type] }); }
+        if (p.countAke && v.isOvernight(a.type)) { const d = v.dayInfoByNum(a.dayNum + 1); if (isOff(d)) hits.push({ dn: a.dayNum + 1, d, what: TYPE_LABEL[a.type] + '明け' }); }
+        if (p.unit === 'perShift') {
+          if (hits.length) { const last = hits[hits.length - 1]; push(last.dn, v.dayInfoByNum(a.dayNum), TYPE_LABEL[a.type]); }
+        } else {
+          for (const h of hits) { if (!seenDay.has(h.dn)) { seenDay.add(h.dn); push(h.dn, h.d, h.what); } }
+        }
       }
       return out.filter((c) => c.day >= v.rangeStart);
     },
-    _unmet(v, id, p) { return unmetCompOffCredits(this.compOffCredits(v, id, p), v.compOffsOf(id)); },
     // 割当の探索中は代休がまだ入っていないので、採点（penalty）は持たない。代休の振り分けと完成後のチェックで使う
     finalIssues(v, p) {
       const out = [];
       for (const s of v.staffList) {
-        for (const c of this._unmet(v, s.id, p)) {
-          if (c.day > v.monthLast || c.to < v.monthFirst) continue;
+        for (const c of v.unmetCompOffCredits(s.id)) {
+          if (c.params !== p || c.day > v.monthLast || c.to < v.monthFirst) continue;
           const head = s.name + 'さん ' + c.label + 'の代休が入っていません';
           if (c.to > v.monthLast) out.push({ staffId: s.id, level: 'soft', message: head + '（期限は' + md(v.dateOf(c.to)) + '。今月内に置けない場合は、翌月の当直表を作るときに入ります）' });
-          else out.push({ staffId: s.id, message: head + '（' + p.after + '日以内）' });
+          else out.push({ staffId: s.id, message: head + '（期限 ' + md(v.dateOf(c.to)) + '）' });
         }
       }
       return out;

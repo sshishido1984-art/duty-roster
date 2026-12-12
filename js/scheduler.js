@@ -268,6 +268,16 @@
    * 条件が「いまの割当状況」を読むための窓口。
    * ignore に入れた枠は、無いものとして扱う（自分自身の枠を除いて判定するため）。
    */
+  /** 代休が1日ずつ必要な勤務を、compOffCredits を持つすべての条件から集める */
+  function creditsOf(ctx, v, id) {
+    const out = [];
+    for (const r of ctx.rules) {
+      if (!r.def.compOffCredits) continue;
+      for (const c of r.def.compOffCredits(v, id, r.params)) { c.params = r.params; c.ruleId = r.id; c.ruleName = r.name; out.push(c); }
+    }
+    return out;
+  }
+
   function makeView(ctx, st, ignore) {
     const has = ignore && ignore.size > 0;
     return {
@@ -344,6 +354,8 @@
         const working = (base[i] && !(st.compOff.get(id) || new Set()).has(dn)) || (st.byStaff.get(id) || []).some((a) => a.dayNum === dn);
         return !working;
       },
+      /** 休日勤務の代休など、まだ代休が入っていない分（すべての条件の分を合わせて突き合わせる）[{day, from, to, label, params, ruleId, ruleName}] */
+      unmetCompOffCredits: (id) => R.unmetCompOffCredits(creditsOf(ctx, makeView(ctx, st, ignore), id), [...(st.compOff.get(id) || [])]),
       compOffOn: (date) => { const dn = toDayNum(date); return ctx.staff.filter((p) => (st.compOff.get(p.id) || new Set()).has(dn)).map((p) => p.id); },
       leaveOn: (date) => ctx.staff.filter((p) => ctx.leave.get(p.id).has(date)).map((p) => p.id),
       compOffsOf: (id) => [...(st.compOff.get(id) || [])].sort((a, b) => a - b),
@@ -558,34 +570,38 @@
       return n;
     };
 
-    // 1) 休日勤務などで「1日ずつ」発生する代休（期限の早いものから）
-    for (const r of creditRules) {
+    // 1) 休日勤務などで「1日ずつ」発生する代休（すべての条件の分を合わせて、期限の早いものから）
+    if (creditRules.length) {
       for (const p of ctx.staff) {
         if (!p.active) continue;
-        const skipped = new Set();
-        for (let guard = 0; guard < 60; guard++) {
-          const unmet = R.unmetCompOffCredits(r.def.compOffCredits(makeView(ctx, st, null), p.id, r.params), [...st.compOff.get(p.id)])
-            .filter((c) => !skipped.has(c.day) && c.to >= ctx.first && c.day <= ctx.last)
-            .sort((a, b) => a.to - b.to || a.day - b.day);
-          if (!unmet.length) break;
-          const c = unmet[0];
+        const skipped = new Map(); // 「条件:日」ごとに、置けなかった件数
+        for (let guard = 0; guard < 80; guard++) {
+          const unmet = R.unmetCompOffCredits(creditsOf(ctx, makeView(ctx, st, null), p.id), [...st.compOff.get(p.id)]);
+          const seen = new Map();
+          const todo = unmet.filter((c) => {
+            const k = c.ruleId + ':' + c.day, n = seen.get(k) || 0;
+            seen.set(k, n + 1);
+            return n >= (skipped.get(k) || 0) && c.to >= ctx.first && c.day <= ctx.last;
+          }).sort((x, y) => x.to - y.to || x.day - y.day);
+          if (!todo.length) break;
+          const c = todo[0];
           let best = null;
           for (let dn = Math.max(c.from, ctx.first); dn <= Math.min(c.to, ctx.last); dn++) {
             if (!compOffBasicOk(ctx, st, p.id, dn)) continue;
             if (compOffViolations(ctx, st, p.id, dn, hard).length) continue;
             st.compOff.get(p.id).add(dn);
             const v = makeView(ctx, st, null);
-            // 努力目標 → 連続勤務の解消 → 同じ日に代休が重ならない → 早い日 の順に良い日を選ぶ
-            const key = softCost(v, p.id, dn) * 10 + runExcess(v, p.id) * 50 + v.compOffOn(fromDayNum(dn)).length * 3 + (dn - c.from) * 0.05;
+            // 努力目標 → 連続勤務の解消 → 同じ日に代休が重ならない → 勤務に近い日 の順に良い日を選ぶ
+            const key = softCost(v, p.id, dn) * 10 + runExcess(v, p.id) * 50 + v.compOffOn(fromDayNum(dn)).length * 3 + Math.abs(dn - c.day) * 0.05;
             st.compOff.get(p.id).delete(dn);
             if (!best || key < best.key) best = { dn, key };
           }
           if (!best) {
-            skipped.add(c.day);
+            skipped.set(c.ruleId + ':' + c.day, (skipped.get(c.ruleId + ':' + c.day) || 0) + 1);
             const cross = c.to > ctx.last;
             notes.push({
-              staffId: p.id, ruleId: r.id, ruleName: r.name, crossMonth: cross || c.day < ctx.first,
-              message: p.name + 'さん ' + c.label + 'の代休: ' + (cross ? '今月内に置ける日がないため、翌月の当直表を作るときに翌月の日へ入ります' : '期限（' + r.params.after + '日以内）までに、代休の条件を満たす日がありません'),
+              staffId: p.id, ruleId: c.ruleId, ruleName: c.ruleName, crossMonth: cross || c.day < ctx.first,
+              message: p.name + 'さん ' + c.label + 'の代休: ' + (cross ? '今月内に置ける日がないため、翌月の当直表を作るときに翌月の日へ入ります' : '期限（' + Number(fromDayNum(c.to).slice(5, 7)) + '/' + Number(fromDayNum(c.to).slice(8)) + '）までに、代休の条件を満たす日がありません'),
             });
             continue;
           }
