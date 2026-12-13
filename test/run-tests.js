@@ -707,4 +707,36 @@ test('出勤曜日が未設定（旧データ）の職員は、これまでど�
   assert.strictEqual(Object.values(r.assignments).filter((x) => !x).length, 0);
 });
 
-console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));
+console.log('ログイン・配布');
+const Acc = require('../js/access.js');
+test('SHA-256 が標準の値と一致する（日本語を含む）', () => {
+  const c = require('crypto');
+  for (const t of ['', 'abc', 'あいう'.repeat(50), 'x'.repeat(1000)]) assert.strictEqual(Acc.sha256Hex(t), c.createHash('sha256').update(t).digest('hex'));
+  assert.notStrictEqual(Acc.pinHash('s1', '1234'), Acc.pinHash('s2', '1234'), '同じPINでも職員ごとに違うハッシュ');
+  assert.strictEqual(Acc.normId(' ｙａ '), 'YA');
+});
+(async () => {
+  async function atest(name, fn) {
+    try { await fn(); passed++; console.log('  ok  ' + name); }
+    catch (e) { console.error('  NG  ' + name + '\n      ' + e.message); process.exitCode = 1; }
+  }
+  await atest('返送コード: 本文に混ざっていても読み取れ、PINが違う・書き換えたものは確認できない', async () => {
+    const ph = Acc.pinHash('s1', '0420');
+    const code = await Acc.makeReply('s1', 'YT', '2027-01', { ng: [5, 3], leave: [10], wish: [], wishNight: [20] }, ph, 1000);
+    const found = Acc.findReplies('お疲れさまです\n' + code + '\nよろしく');
+    assert.strictEqual(found.length, 1);
+    const r = await Acc.readReply(found[0]);
+    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20] });
+    assert.ok(Acc.verifyReply(r, ph));
+    assert.ok(!Acc.verifyReply(r, Acc.pinHash('s1', '0421')));
+    r.core[4].ng.push(7);
+    assert.ok(!Acc.verifyReply(r, ph), '内容を書き換えると確認できない');
+  });
+  await atest('配布リンクのデータを圧縮して元に戻せる', async () => {
+    const pkg = { k: 'duty-roster-member', v: 1, at: 1, staff: [{ id: 's1', name: '技師A', lid: 'YT', ph: 'x' }], months: { '2027-01': { days: [], marks: {}, roster: null } } };
+    const code = await Acc.makeJoinCode(pkg);
+    assert.deepStrictEqual(await Acc.readJoinCode(code), pkg);
+    await assert.rejects(Acc.readJoinCode(await Acc.pack({ k: 'other' })));
+  });
+  console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));
+})();

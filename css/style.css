@@ -327,3 +327,49 @@ table.staff input[data-field="name"] { min-width: 7rem; }
 .personal tr.dept-head th { font-size: .78rem; color: var(--ink-2); font-weight: 600; padding-top: .5rem; }
 .personal tr.unit-row th { font-style: italic; }
 .print-sub { text-align: left; font-weight: 600; }
+
+/* ---------- ログイン・職員の端末 ---------- */
+[hidden] { display: none !important; }
+.session-bar { display: flex; align-items: center; gap: .5rem; font-size: .9rem; }
+.session-bar:empty { display: none; }
+.login-card { max-width: 26rem; margin: 2rem auto; }
+.login-card form { display: grid; gap: .7rem; margin-top: .8rem; }
+.login-card label { display: grid; gap: .25rem; font-weight: 600; }
+.login-card input { font-size: 1.1rem; padding: .45rem .6rem; }
+.admin-login { margin-top: 1.4rem; border-top: 1px solid var(--line); padding-top: .8rem; }
+.admin-login summary { cursor: pointer; color: var(--muted, #666); }
+.warn-text { color: #8a4b00; }
+.bad-text { color: #b42318; }
+input.bad { border-color: #b42318; background: #fff1f0; }
+.id-input { width: 7rem; }
+.wide-input { width: min(36rem, 100%); margin: .4rem 0; }
+.code-box { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .8rem; margin-top: .6rem; word-break: break-all; }
+.btn-row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .5rem 0; }
+.issued-box { border: 2px solid #e0a800; background: #fffbea; border-radius: 8px; padding: .7rem .9rem; margin: .6rem 0; }
+.issued-box td.pin { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.1rem; font-weight: 700; letter-spacing: .1em; }
+.import-log ul { margin: .5rem 0; padding-left: 1.2rem; }
+.member-bar { flex-wrap: wrap; gap: .5rem; }
+.member-bar .btn.active { background: var(--accent, #1f5f8b); color: #fff; }
+.wish-cal { max-width: 34rem; }
+.wc-head, .wc-body { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.wc-head span { text-align: center; font-size: .8rem; font-weight: 600; padding: .2rem 0; }
+.wc-head .is-sun, .wc-day.is-sun .wc-num { color: #c0392b; }
+.wc-head .is-sat, .wc-day.is-sat .wc-num { color: #1f5fbf; }
+.wc-day { min-height: 3.6rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; display: flex; flex-direction: column; align-items: center; padding: .2rem; cursor: pointer; font: inherit; }
+.wc-day:disabled { cursor: default; }
+.wc-day.is-sun, .wc-day.is-sat { background: #fafafa; }
+.wc-num { font-size: .85rem; font-weight: 600; }
+.wc-hol { font-size: .55rem; color: #c0392b; line-height: 1.1; overflow: hidden; max-height: 2.3em; text-align: center; }
+.wc-mark { font-size: 1.3rem; font-weight: 700; margin-top: auto; }
+.wc-day.ng { background: #fdecea; } .wc-day.leave { background: #eef2f7; } .wc-day.wish { background: #eaf7ee; } .wc-day.wishNight { background: #efeaf9; }
+.wc-day.autoOff, .wc-day.off { background: #f4f4f4; } .wc-day.autoOff .wc-mark, .wc-day.off .wc-mark { color: #999; font-size: 1rem; }
+.wc-count { font-size: .9rem; color: var(--muted, #555); }
+table.roster-view td.mine { background: #fff3c4; font-weight: 700; }
+table.roster-view { border-collapse: collapse; font-size: .9rem; }
+table.roster-view th, table.roster-view td { border: 1px solid var(--line); padding: .2rem .45rem; white-space: nowrap; }
+table.roster-view tr.is-sun td:first-child { color: #c0392b; } table.roster-view tr.is-sat td:first-child { color: #1f5fbf; }
+.pin-slip { border: 1px dashed #999; padding: .6rem .8rem; margin: .4rem 0; break-inside: avoid; }
+@media (max-width: 640px) {
+  body.member-mode .app-header .sub { display: none; }
+  .wc-day { min-height: 3.1rem; }
+}

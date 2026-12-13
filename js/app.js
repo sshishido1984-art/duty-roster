@@ -4,6 +4,9 @@
   const S = window.DutyScheduler;
   const H = window.JPHolidays;
   const R = window.DutyRules;
+  const A = window.DutyAccess;
+  const MEMBER_KEY = 'dutyRoster.member'; // 職員の端末: 配布リンクで受け取ったデータと、入力中の希望
+  const SESSION_KEY = 'dutyRoster.session';
   const STORAGE_KEY = 'dutyRoster.v1'; // 旧版のデータもこのキーのまま読み込んで移行する
   const TYPES = S.SHIFT_TYPES;
   const TYPE_LABEL = R.TYPE_LABEL; // 設定の「勤務の名前」で書き換わる
@@ -16,7 +19,9 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 6, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {} };
+    return { version: 6, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
+  }
+  function defaultAuth() { return { enabled: false, adminSalt: '', adminHash: '' };
   }
 
   let storageOk = true;
@@ -50,7 +55,11 @@
       workDows: Array.isArray(p.workDows) ? p.workDows.map(Number) : DEFAULT_WORK_DOWS.slice(),
       dept: p.dept ? String(p.dept) : '',
       empType: p.empType ? String(p.empType) : '',
+      loginId: p.loginId ? String(p.loginId) : '',
+      pinHash: p.pinHash ? String(p.pinHash) : '',
     })) : [];
+    st.auth = Object.assign(defaultAuth(), obj.auth || {});
+    if (!st.auth.adminHash) st.auth.enabled = false;
     st.empTypes = Array.isArray(obj.empTypes) ? obj.empTypes.filter((d) => d && d.id).map((d) => ({
       id: String(d.id), name: String(d.name || ''),
       // 区分の既定の出勤曜日（null = 指定なし）。旧データでは正職員・正規職員だけ月〜金にする
@@ -264,9 +273,23 @@
 
   function render() {
     document.getElementById('month-label').textContent = ui.y + '年' + ui.m + '月';
-    document.querySelectorAll('.tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab)));
     showStorageWarning();
-    const fn = { roster: renderRoster, personal: renderPersonal, requests: renderRequests, rules: renderRules, staff: renderStaff, depts: renderDepts, settings: renderSettings, data: renderData }[ui.tab];
+    renderSessionBar();
+    const tabs = document.querySelector('.tabs'), nav = document.querySelector('.month-nav');
+    document.body.classList.toggle('member-mode', memberMode());
+    // 職員の端末（配布リンクを受け取った端末）
+    if (memberMode()) { tabs.hidden = true; nav.hidden = true; $view.innerHTML = renderMember(); return; }
+    // ログイン機能がオンで、まだログインしていない
+    if (!isAdmin() && !isStaffRole()) { tabs.hidden = true; nav.hidden = true; $view.innerHTML = renderLogin(); return; }
+    tabs.hidden = false; nav.hidden = false;
+    const staffRole = isStaffRole();
+    if (staffRole && !STAFF_TABS.includes(ui.tab)) ui.tab = 'requests';
+    document.querySelectorAll('.tabs [data-tab]').forEach((b) => {
+      b.hidden = staffRole && !STAFF_TABS.includes(b.dataset.tab);
+      b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab));
+    });
+    if (staffRole) { $view.innerHTML = ui.tab === 'requests' ? renderMyRequests() : ui.tab === 'roster' ? renderRosterReadOnly() : renderPersonal(); return; }
+    const fn = { roster: renderRoster, personal: renderPersonal, requests: renderRequests, rules: renderRules, staff: renderStaff, depts: renderDepts, settings: renderSettings, data: renderData, access: renderAccess }[ui.tab];
     $view.innerHTML = fn();
   }
 
@@ -1200,6 +1223,473 @@
       '<section class="card"><h2>個人情報について</h2><p class="hint">このアプリに入力するのは職員の氏名と勤務希望のみを想定しています。患者情報は入力しないでください。院内PCで使う場合は、所属施設の情報セキュリティ規程に従ってください。</p></section>';
   }
 
+  // ---------------- ログイン・職員の端末 ----------------
+  // サーバーがないため、ログインは「誤操作の防止」のためのもの（なりすましを完全には防げない）。
+  // 管理者の端末: 管理者はパスワード、職員はログインID＋4桁のPINでログイン。職員は自分の希望の入力と、勤務表の閲覧だけできる。
+  // 職員の端末: 管理者が作った「配布リンク」を開くと職員用の画面になり、希望を入れて「返送コード」を管理者に送る。
+  const STAFF_TABS = ['requests', 'roster', 'personal'];
+  const STAFF_ACTIONS = new Set(['req-mode', 'print-personal', 'export-personal-csv', 'my-req']);
+  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight'];
+  const MY_CYCLE = [''].concat(MY_MARKS);
+  const FIELD_OF = { ng: 'unavailable', leave: 'leave', wish: 'wishes', wishNight: 'wishNight' };
+
+  function readSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
+  let session = readSession();
+  function setSession(x) {
+    session = x;
+    try { if (x) sessionStorage.setItem(SESSION_KEY, JSON.stringify(x)); else sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* 保存できなくても、この画面の間は有効 */ }
+  }
+  function loginOn() { return !!(state.auth && state.auth.enabled && state.auth.adminHash); }
+  function isStaffRole() { return loginOn() && !!session && session.role === 'staff' && !!staffById(session.staffId); }
+  function isAdmin() { return !loginOn() || (!!session && session.role === 'admin'); }
+
+  function loadMember() { try { return JSON.parse(localStorage.getItem(MEMBER_KEY) || 'null'); } catch (e) { return null; } }
+  let member = loadMember();
+  function saveMember() { try { if (member) localStorage.setItem(MEMBER_KEY, JSON.stringify(member)); else localStorage.removeItem(MEMBER_KEY); } catch (e) { storageOk = false; } }
+  /** 管理者のデータがない端末で、配布リンクを受け取っていれば職員用の画面にする */
+  function memberMode() { return !!(member && member.pkg) && state.staff.length === 0; }
+  function memberMe() { return memberMode() && session && session.role === 'member' ? member.pkg.staff.find((x) => x.id === session.staffId) || null : null; }
+
+  // 連続して間違えたら少し待たせる
+  function loginLocked() {
+    if (ui.lockUntil && Date.now() < ui.lockUntil) { toast('続けて間違えたため、' + Math.ceil((ui.lockUntil - Date.now()) / 1000) + '秒待ってからやり直してください'); return true; }
+    return false;
+  }
+  function loginFailed() {
+    ui.fails = (ui.fails || 0) + 1;
+    if (ui.fails >= 5) { ui.lockUntil = Date.now() + 30000; ui.fails = 0; }
+    toast('ログインIDかPIN（パスワード）が違います');
+  }
+
+  function renderSessionBar() {
+    const el = document.getElementById('session-bar');
+    if (!el) return;
+    let html = '';
+    const me = memberMe();
+    if (me) html = '<span>' + esc(me.name) + ' さん <small>（職員用）</small></span>';
+    else if (isStaffRole()) html = '<span>' + esc(staffName(session.staffId)) + ' さん <small>（職員）</small></span>';
+    else if (loginOn() && isAdmin()) html = '<span>管理者</span>';
+    if (html) html += ' <button type="button" class="btn small ghost" data-action="logout">ログアウト</button>';
+    el.innerHTML = html;
+  }
+
+  function loginForm(title, note) {
+    return '<section class="card login-card"><h2>' + title + '</h2>' + (note || '') +
+      '<form data-form="staff-login" autocomplete="off"><label>ログインID<input type="text" name="lid" required autocapitalize="characters" placeholder="例: YT"></label>' +
+      '<label>PIN（4桁）<input type="password" name="pin" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4"></label>' +
+      '<button type="submit" class="btn primary">ログイン</button></form>';
+  }
+  function renderLogin() {
+    return loginForm('ログイン', '<p class="hint">職員の方は、管理者から受け取ったログインIDとPINを入れてください。ログインすると、自分の希望の入力と、勤務表の閲覧ができます。</p>') +
+      '<details class="admin-login"><summary>管理者としてログイン</summary><form data-form="admin-login" autocomplete="off">' +
+      '<label>管理者パスワード<input type="password" name="pw" required></label> <button type="submit" class="btn">ログイン</button></form></details></section>';
+  }
+
+  /** 日付の一覧 → カレンダー（日〜土）。getMark(date) が印を返す */
+  function wishCalendar(days, getMark, editable) {
+    const mode = ui.reqMode && (MY_MARKS.includes(ui.reqMode) || ui.reqMode === 'clear') ? ui.reqMode : 'cycle';
+    const palBtn = (k, label) => '<button type="button" class="btn small pal' + (mode === k ? ' active' : '') + '" data-action="req-mode" data-mode="' + k + '" aria-pressed="' + (mode === k) + '">' + label + '</button>';
+    let html = '';
+    if (editable) {
+      html += '<section class="toolbar req-palette"><span class="pal-label">入力する印:</span>' + palBtn('cycle', '順に切り替え') +
+        MY_MARKS.map((k) => palBtn(k, '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name)).join('') + palBtn('clear', '消す') + '</section>' +
+        '<p class="hint">' + MY_MARKS.map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '＝' + MARKS[k].desc).join('／') + '。' +
+        (mode === 'cycle' ? '日付を押すたびに ' + MY_CYCLE.slice(1).map((k) => MARKS[k].label).join(' → ') + ' → 空欄 と切り替わります。' : '') + '</p>';
+    }
+    const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
+    html += '<div class="wish-cal" role="grid"><div class="wc-head">' + ['日', '月', '火', '水', '木', '金', '土'].map((w, i) => '<span class="' + (i === 0 ? 'is-sun' : i === 6 ? 'is-sat' : '') + '">' + w + '</span>').join('') + '</div><div class="wc-body">';
+    html += '<span class="wc-blank"></span>'.repeat(days[0] ? days[0].dow : 0);
+    for (const d of days) {
+      const v = getMark(d.date);
+      if (v) cnt[v === 'autoOff' ? 'off' : v]++;
+      const label = v === 'autoOff' || v === 'off' ? '代' : v ? MARKS[v].label : '';
+      const cls = (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + ' ' + v;
+      html += '<button type="button" class="wc-day ' + cls + '"' + (editable ? ' data-action="my-req" data-date="' + d.date + '"' : ' disabled') +
+        ' aria-label="' + esc(Number(d.date.slice(5, 7)) + '月' + Number(d.date.slice(8)) + '日 ' + (v ? (v === 'autoOff' || v === 'off' ? '代休' : MARKS[v].name) : '')) + '">' +
+        '<span class="wc-num">' + Number(d.date.slice(8)) + '</span>' + (d.name ? '<span class="wc-hol">' + esc(d.name) + '</span>' : '') + '<span class="wc-mark mark-' + v + '">' + label + '</span></button>';
+    }
+    html += '</div></div><p class="wc-count">' + MY_MARKS.map((k) => MARKS[k].label + ' ' + cnt[k]).join('　') + (cnt.off ? '　代休 ' + cnt.off : '') + '</p>';
+    return html;
+  }
+  function nextMyMark(cur) {
+    const mode = ui.reqMode && (MY_MARKS.includes(ui.reqMode) || ui.reqMode === 'clear') ? ui.reqMode : 'cycle';
+    if (mode === 'cycle') return MY_CYCLE[(MY_CYCLE.indexOf(cur) + 1) % MY_CYCLE.length];
+    if (mode === 'clear') return '';
+    return cur === mode ? '' : mode;
+  }
+  function calDays(y, m) {
+    return S.buildDays(y, m, calSettings()).map((d) => ({ date: d.date, dow: d.dow, hol: d.isHoliday ? 1 : 0, name: d.national || d.custom || '' }));
+  }
+
+  // --- 管理者の端末に職員がログインしたとき ---
+  function renderMyRequests() {
+    const md = monthData();
+    const id = session.staffId;
+    return '<section class="card wide"><h2>' + esc(staffName(id)) + ' さんの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
+      '<p class="hint">月は画面上の ‹ › で切り替えます。入れた印はすぐに保存され、管理者が勤務表を作るときに使われます。「代」は代休で、管理者が決めます。</p>' +
+      wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true) + '</section>';
+  }
+  function renderRosterView(head, rows, days, myName) {
+    let html = '<div class="table-wrap"><table class="roster-view"><thead><tr>' + head.map((h, i) => '<th>' + esc(i === 0 ? '日' : h) + '</th>').join('') + '</tr></thead><tbody>';
+    rows.forEach((cells, r) => {
+      const d = days[r] || {};
+      html += '<tr class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '">' + cells.map((c, i) => {
+        const v = i === 0 ? String(Number(String(c).slice(8))) : i === 2 && c === '平日' ? '' : String(c);
+        const mine = i > 2 && myName && v.split('・').includes(myName);
+        return '<td' + (mine ? ' class="mine"' : '') + '>' + esc(v) + '</td>';
+      }).join('') + '</tr>';
+    });
+    return html + '</tbody></table></div>';
+  }
+  function renderRosterReadOnly() {
+    const md = monthData();
+    if (!Object.keys(md.assignments).length) return '<section class="card"><p>' + ui.y + '年' + ui.m + '月の勤務表はまだできていません。</p></section>';
+    const { head, rows } = rosterRows();
+    return '<p class="hint">' + esc(staffName(session.staffId)) + ' さんの勤務に色を付けています（閲覧のみ）。</p>' +
+      renderRosterView(head, rows.map((r) => r.cells), calDays(ui.y, ui.m), staffName(session.staffId));
+  }
+
+  // --- 職員の端末（配布リンクで受け取ったデータ） ---
+  function memberDraft(me, ym) {
+    member.drafts = member.drafts || {};
+    const mine = member.drafts[me.id] = member.drafts[me.id] || {};
+    if (!mine[ym]) {
+      const src = ((member.pkg.months[ym] || {}).marks || {})[me.id] || {};
+      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: (src.wish || []).slice(), wishNight: (src.wishNight || []).slice(), changed: false };
+    }
+    return mine[ym];
+  }
+  function draftMark(dr, mo, date) {
+    const n = Number(date.slice(8));
+    for (const k of MY_MARKS) if ((dr[k] || []).includes(n)) return k;
+    if (((mo.marks || {})[session.staffId] || {}).off) if (mo.marks[session.staffId].off.includes(n)) return 'autoOff';
+    return '';
+  }
+  function renderMember() {
+    const pkg = member.pkg;
+    const me = memberMe();
+    const issued = new Date(pkg.at || 0);
+    const info = '<p class="hint">' + issued.getFullYear() + '/' + (issued.getMonth() + 1) + '/' + issued.getDate() + ' に管理者から受け取ったデータです。' + (pkg.msg ? '<br><b>管理者から:</b> ' + esc(pkg.msg) : '') + '</p>';
+    if (!me) return loginForm('職員用ログイン', info + '<p class="hint">管理者から受け取ったログインIDとPINを入れてください。</p>') + '</section>';
+    const yms = Object.keys(pkg.months || {}).sort();
+    if (!ui.mym || !pkg.months[ui.mym]) ui.mym = yms[yms.length - 1];
+    const ym = ui.mym, mo = pkg.months[ym];
+    const [y, m] = ym.split('-').map(Number);
+    const tab = ui.mtab || 'wish';
+    let html = '<section class="toolbar member-bar">' +
+      (yms.length > 1 ? '<select id="member-month" aria-label="対象月">' + yms.map((k) => '<option value="' + k + '"' + (k === ym ? ' selected' : '') + '>' + Number(k.slice(0, 4)) + '年' + Number(k.slice(5)) + '月</option>').join('') + '</select>' : '<b>' + y + '年' + m + '月</b>') +
+      '<button type="button" class="btn small' + (tab === 'wish' ? ' active' : '') + '" data-action="member-tab" data-tab2="wish">希望の入力</button>' +
+      '<button type="button" class="btn small' + (tab === 'roster' ? ' active' : '') + '" data-action="member-tab" data-tab2="roster">勤務表</button></section>' + info;
+    if (tab === 'roster') {
+      html += mo.roster ? '<section class="card wide"><h2>' + y + '年' + m + '月の勤務表</h2><p class="hint">あなたの勤務に色を付けています。配布された時点の内容です（その後の変更は、新しいリンクを受け取ると反映されます）。</p>' + renderRosterView(mo.roster.head, mo.roster.rows, mo.days, me.name) + '</section>'
+        : '<section class="card"><p>この月の勤務表は、まだ配布されていません。</p></section>';
+      return html + memberFooter();
+    }
+    const dr = memberDraft(me, ym);
+    html += '<section class="card wide"><h2>' + esc(me.name) + ' さんの希望（' + y + '年' + m + '月）</h2>' +
+      wishCalendar(mo.days, (date) => draftMark(dr, mo, date), true) + '</section>' +
+      '<section class="card wide send-card"><h2>管理者に送る</h2>' +
+      (dr.changed || !dr.code ? '<p class="hint">入力が終わったら「送るコードを作る」を押し、出てきたコードをコピーして、院内メールやチャットなどで管理者に送ってください。送ったあとに直したときは、もう一度作って送ってください（新しいものが使われます）。</p>' +
+        '<button type="button" class="btn primary" data-action="member-reply">送るコードを作る</button>'
+        : '<p class="hint">このコードを管理者に送ってください。</p>' +
+        '<textarea class="code-box" readonly rows="3" id="reply-code">' + esc(dr.code) + '</textarea>' +
+        '<div class="btn-row"><button type="button" class="btn primary" data-action="copy-code" data-target="reply-code">コピー</button>' +
+        (navigator.share ? '<button type="button" class="btn" data-action="share-code" data-target="reply-code">共有…</button>' : '') + '</div>') +
+      '</section>';
+    return html + memberFooter();
+  }
+  function memberFooter() {
+    return '<section class="card"><h2>この端末のデータ</h2><p class="hint">希望と勤務表は、この端末のブラウザの中だけに保存されています（サーバーには送りません）。新しいリンクを受け取ったら、同じように開くと更新されます。</p>' +
+      '<button type="button" class="btn small danger" data-action="member-clear">この端末の職員用データを消す</button></section>';
+  }
+  async function copyText(text) {
+    try { await navigator.clipboard.writeText(text); return true; }
+    catch (e) {
+      const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      let ok = false; try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+      ta.remove(); return ok;
+    }
+  }
+
+  // --- 管理者: ログイン・配布タブ ---
+  function dupLoginIds() {
+    const seen = new Map(), dup = new Set();
+    for (const p of state.staff) { const k = A.normId(p.loginId); if (!k) continue; if (seen.has(k)) dup.add(k); seen.set(k, p.id); }
+    return dup;
+  }
+  function renderAccess() {
+    const au = state.auth;
+    const dup = dupLoginIds();
+    const ready = state.staff.filter((p) => p.active && p.loginId && p.pinHash);
+    let html = '<section class="card"><h2>ログイン機能</h2>' +
+      '<p class="hint">オンにすると、この端末を開いたときにログイン画面が出ます。<b>管理者</b>（パスワード）はすべての機能を、<b>職員</b>（ログインID＋4桁のPIN）は自分の希望の入力と勤務表の閲覧だけを使えます。</p>' +
+      '<p class="hint warn-text">サーバーを使わない仕組みのため、これは<b>誤操作を防ぐためのもの</b>です。データとプログラムはブラウザの中にあり、詳しい人が意図して回避することは防げません。パスワードを忘れると管理者の画面に入れなくなるため、「データ管理」からJSONファイルに保存しておいてください。</p>' +
+      '<div class="inline-add"><input type="password" id="admin-pw1" placeholder="管理者パスワード（4文字以上）" autocomplete="new-password"> <input type="password" id="admin-pw2" placeholder="もう一度" autocomplete="new-password"> ' +
+      '<button type="button" class="btn small" data-action="set-admin-pw">' + (au.adminHash ? 'パスワードを変更' : 'パスワードを設定') + '</button></div>' +
+      '<p><label class="check-inline"><input type="checkbox" data-access="enabled"' + (au.enabled ? ' checked' : '') + (au.adminHash ? '' : ' disabled') + '> ログイン機能を使う</label>' +
+      (au.adminHash ? '' : ' <small class="hint">先に管理者パスワードを設定してください</small>') + '</p></section>';
+
+    html += '<section class="card wide"><h2>職員のログインID・PIN</h2>' +
+      '<p class="hint">ログインIDはイニシャルなど覚えやすいもの（例: YT）にしてください（大文字・小文字、全角・半角は区別しません）。PINは4桁の数字で、この画面では保存後に見られません（ハッシュにして保存）。忘れたときは「PINを発行し直す」で新しくします。</p>' +
+      '<div class="btn-row"><button type="button" class="btn small" data-action="auto-login-ids">未設定の人にログインIDを仮に振る（S01…）</button>' +
+      '<button type="button" class="btn small primary" data-action="issue-pins">PINが未設定の人に発行する</button></div>';
+    if (ui.issued && ui.issued.length) {
+      html += '<div class="issued-box"><b>発行したPIN（この画面を離れると、もう表示されません）</b><table class="depts"><thead><tr><th>名前</th><th>ログインID</th><th>PIN</th></tr></thead><tbody>' +
+        ui.issued.map((x) => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.lid) + '</td><td class="pin">' + esc(x.pin) + '</td></tr>').join('') + '</tbody></table>' +
+        '<div class="btn-row"><button type="button" class="btn small" data-action="print-pins">印刷（切り分けて本人に渡す）</button><button type="button" class="btn small ghost" data-action="hide-pins">閉じる</button></div></div>';
+    }
+    html += '<div class="table-wrap"><table class="depts"><thead><tr><th>名前</th><th>ログインID</th><th>PIN</th><th></th></tr></thead><tbody>' +
+      state.staff.map((p) => '<tr' + (p.active ? '' : ' class="inactive"') + '><td>' + esc(p.name) + '</td>' +
+        '<td><input type="text" class="id-input' + (dup.has(A.normId(p.loginId)) ? ' bad' : '') + '" value="' + esc(p.loginId || '') + '" data-field="loginId" data-staff="' + esc(p.id) + '" aria-label="ログインID" placeholder="未設定">' + (dup.has(A.normId(p.loginId)) ? ' <small class="bad-text">重複</small>' : '') + '</td>' +
+        '<td>' + (p.pinHash ? '設定済み' : '<span class="bad-text">未設定</span>') + '</td>' +
+        '<td class="nowrap"><button type="button" class="btn small" data-action="reissue-pin" data-staff="' + esc(p.id) + '">' + (p.pinHash ? 'PINを発行し直す' : 'PINを発行') + '</button>' +
+        (p.pinHash ? ' <button type="button" class="btn small ghost" data-action="clear-pin" data-staff="' + esc(p.id) + '">PINを消す</button>' : '') + '</td></tr>').join('') +
+      '</tbody></table></div></section>';
+
+    html += '<section class="card wide"><h2>職員への配布リンク（' + ui.y + '年' + ui.m + '月）</h2>' +
+      '<p class="hint">職員が<b>自分のスマホやPC</b>で希望を入れるためのリンクです。リンクを開いた端末は職員用の画面になり、ログインID＋PINでログインして希望を入れ、「返送コード」を管理者に送ります。サーバーを使わないため、データはリンクの中に入っています（ログインID・名前・PINのハッシュ・入力済みの希望' + '・勤務表）。<b>職場の中だけで共有</b>してください。</p>' +
+      '<p class="hint">対象: ログインIDとPINのある在籍職員 ' + ready.length + '名' + (state.staff.filter((p) => p.active).length > ready.length ? '（未設定の人はログインできません）' : '') + '。月は画面上の ‹ › で切り替えます。</p>' +
+      '<label class="check-inline"><input type="checkbox" id="pkg-roster"' + (ui.pkgRoster !== false ? ' checked' : '') + '> この月の勤務表も見られるようにする（作成済みのとき）</label><br>' +
+      '<input type="text" id="pkg-msg" class="wide-input" placeholder="職員へのメッセージ（例: 1月分の希望は12/20までに送ってください）" value="' + esc(ui.pkgMsg || '') + '"> ' +
+      '<button type="button" class="btn primary small" data-action="make-link"' + (ready.length ? '' : ' disabled') + '>リンクを作る</button>';
+    if (ui.link) {
+      html += '<textarea class="code-box" readonly rows="3" id="join-link">' + esc(ui.link) + '</textarea>' +
+        '<div class="btn-row"><button type="button" class="btn small primary" data-action="copy-code" data-target="join-link">コピー</button><small class="hint">' + ui.link.length + '文字</small></div>';
+    }
+    html += '</section>';
+
+    html += '<section class="card wide"><h2>職員から届いた希望の取り込み</h2>' +
+      '<p class="hint">職員から届いた返送コード（DRW1. で始まる文字列）を貼り付けてください。メールの本文ごと、複数人分をまとめて貼っても読み取れます。その職員のその月の × 休 ○ 夜 を、届いた内容で置き換えます（手で入れた代休は、同じ日に印があれば外れます）。</p>' +
+      '<textarea id="reply-input" class="code-box" rows="4" placeholder="DRW1.z…"></textarea>' +
+      '<div class="btn-row"><button type="button" class="btn primary small" data-action="import-replies">取り込む</button></div>' +
+      (ui.importLog ? '<div class="import-log">' + ui.importLog + '</div>' : '') + '</section>';
+    return html;
+  }
+
+  function buildPackage() {
+    const key = ym();
+    const days = calDays(ui.y, ui.m);
+    const md = peekMonth(key) || {};
+    const people = state.staff.filter((p) => p.active && p.loginId && p.pinHash);
+    const dn = (list) => (list || []).map((d) => Number(String(d).slice(8))).filter((n) => n >= 1);
+    const marks = {};
+    for (const p of people) {
+      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).map((c) => c.date)) };
+      for (const k of Object.keys(o)) if (!o[k].length) delete o[k];
+      if (Object.keys(o).length) marks[p.id] = o;
+    }
+    let roster = null;
+    if (ui.pkgRoster !== false && md.assignments && Object.keys(md.assignments).length) {
+      const r = rosterRows();
+      roster = { head: r.head, rows: r.rows.map((x) => x.cells.map(String)) };
+    }
+    return {
+      k: 'duty-roster-member', v: 1, at: Date.now(), msg: ui.pkgMsg || '',
+      staff: people.map((p) => ({ id: p.id, name: p.name, lid: p.loginId, ph: p.pinHash })),
+      months: { [key]: { days, marks, roster } },
+    };
+  }
+
+  async function importReplies(text) {
+    const codes = A.findReplies(text);
+    if (!codes.length) { toast('返送コード（DRW1.…）が見つかりません'); return; }
+    const latest = new Map(), log = [];
+    for (const code of codes) {
+      let r;
+      try { r = await A.readReply(code); } catch (e) { log.push('<li class="bad-text">読み取れないコードがありました（途中で切れている可能性があります）</li>'); continue; }
+      const p = staffById(r.sid);
+      if (!p) { log.push('<li class="bad-text">この端末の職員一覧にいない人のコードです（ID: ' + esc(r.lid) + '）</li>'); continue; }
+      if (!A.verifyReply(r, p.pinHash)) { log.push('<li class="bad-text">' + esc(p.name) + ': 確認できませんでした（PINを発行し直す前のリンクから作られたコードの可能性があります。新しいリンクで送り直してもらってください）</li>'); continue; }
+      const k = r.sid + '|' + r.ym;
+      if (!latest.has(k) || latest.get(k).at < r.at) latest.set(k, r);
+    }
+    const apply = [];
+    for (const r of latest.values()) {
+      const md = state.months[r.ym];
+      const prev = md && md.wishImportedAt && md.wishImportedAt[r.sid];
+      const label = esc(staffName(r.sid)) + ' ' + Number(r.ym.slice(0, 4)) + '年' + Number(r.ym.slice(5)) + '月';
+      if (prev && prev > r.at) { log.push('<li>' + label + ': すでに取り込んだものより古いため、使いませんでした</li>'); continue; }
+      apply.push(r);
+      log.push('<li>' + label + ': ' + MY_MARKS.map((f) => MARKS[f].label + (r.marks[f] || []).length).join(' ') + '</li>');
+    }
+    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 休 ○ 夜 は、届いた内容で置き換わります。よろしいですか？')) return;
+    const keep = { y: ui.y, m: ui.m };
+    for (const r of apply) {
+      const [y, m] = r.ym.split('-').map(Number);
+      ui.y = y; ui.m = m;
+      const md = monthData(r.ym);
+      for (const f of MY_MARKS) md[FIELD_OF[f]][r.sid] = [];
+      for (const f of MY_MARKS) for (const n of r.marks[f] || []) setMark(md, r.sid, r.ym + '-' + String(n).padStart(2, '0'), f);
+      for (const f of MY_MARKS) if (!md[FIELD_OF[f]][r.sid].length) delete md[FIELD_OF[f]][r.sid];
+      md.wishImportedAt = Object.assign({}, md.wishImportedAt, { [r.sid]: r.at });
+      if (hasCompOffRule()) refreshCompOff();
+    }
+    ui.y = keep.y; ui.m = keep.m;
+    save();
+    ui.importLog = '<ul>' + log.join('') + '</ul>' + (apply.length ? '<p>' + apply.length + '件を取り込みました。「不可日・休み・希望」タブで確認できます。</p>' : '');
+    render();
+  }
+
+  async function handleJoin() {
+    const h = location.hash || '';
+    if (!h.startsWith('#' + A.JOIN_KEY)) return;
+    const code = decodeURIComponent(h.slice(1 + A.JOIN_KEY.length));
+    history.replaceState(null, '', location.pathname + location.search);
+    if (state.staff.length) {
+      alert('この端末には管理者用のデータ（職員 ' + state.staff.length + '名）があるため、職員用のリンクは読み込みません。\n職員用のリンクは、職員それぞれの端末で開いてください（管理者が試すときは、ブラウザのシークレットウィンドウで開けます）。');
+      return;
+    }
+    let pkg;
+    try { pkg = await A.readJoinCode(code); } catch (e) { alert('リンクを読み込めませんでした（途中で切れている可能性があります）: ' + e.message); return; }
+    const old = member && member.pkg;
+    member = member || {};
+    member.pkg = { k: pkg.k, v: pkg.v, at: pkg.at, msg: pkg.msg, staff: pkg.staff, months: Object.assign({}, old && old.months, pkg.months) };
+    // 新しく届いた月の希望は、管理者側の内容から入れ直す（まだ送っていない入力は残す）
+    for (const [sid, byYm] of Object.entries(member.drafts || {})) for (const k of Object.keys(pkg.months)) if (byYm[k] && !byYm[k].changed) delete byYm[k];
+    saveMember();
+    if (session && session.role === 'member' && !pkg.staff.some((x) => x.id === session.staffId)) setSession(null);
+    ui.mym = Object.keys(pkg.months)[0];
+    render();
+    toast('管理者からのデータを受け取りました');
+  }
+
+  function handleAccessAction(b) {
+    const act = b.dataset.action;
+    switch (act) {
+      case 'logout': setSession(null); ui.tab = 'roster'; ui.issued = null; render(); return true;
+      case 'my-req': {
+        if (memberMode()) {
+          const me = memberMe(); if (!me) return true;
+          const mo = member.pkg.months[ui.mym];
+          const dr = memberDraft(me, ui.mym);
+          const date = b.dataset.date, n = Number(date.slice(8));
+          const cur = draftMark(dr, mo, date);
+          const nx = nextMyMark(cur === 'autoOff' ? '' : cur);
+          for (const k of MY_MARKS) dr[k] = (dr[k] || []).filter((x) => x !== n);
+          if (nx) dr[nx] = dr[nx].concat(n).sort((a, b2) => a - b2);
+          dr.changed = true; dr.code = '';
+          saveMember(); render();
+          return true;
+        }
+        if (!isStaffRole()) return true;
+        const md = monthData();
+        const cur = markOf(md, session.staffId, b.dataset.date);
+        if (cur === 'off' || cur === 'autoOff') { toast('代休の日は管理者が決めます'); return true; }
+        setMark(md, session.staffId, b.dataset.date, nextMyMark(cur));
+        if (hasCompOffRule()) refreshCompOff();
+        save(); render();
+        return true;
+      }
+      case 'member-tab': ui.mtab = b.dataset.tab2; render(); return true;
+      case 'req-mode': ui.reqMode = b.dataset.mode; render(); return true;
+      case 'member-reply': {
+        const me = memberMe(); if (!me) return true;
+        const dr = memberDraft(me, ui.mym);
+        A.makeReply(me.id, me.lid, ui.mym, dr, me.ph).then((code) => { dr.code = code; dr.changed = false; saveMember(); render(); });
+        return true;
+      }
+      case 'member-clear':
+        if (!confirm('この端末に保存した職員用のデータ（受け取った勤務表と入力中の希望）を消します。よろしいですか？')) return true;
+        member = null; saveMember(); setSession(null); render(); return true;
+      case 'copy-code': {
+        const el = document.getElementById(b.dataset.target);
+        if (el) copyText(el.value).then((ok) => toast(ok ? 'コピーしました' : 'コピーできませんでした。文字を長押し（または全選択）してコピーしてください'));
+        return true;
+      }
+      case 'share-code': {
+        const el = document.getElementById(b.dataset.target);
+        if (el && navigator.share) navigator.share({ text: el.value }).catch(() => {});
+        return true;
+      }
+      default: return false;
+    }
+  }
+
+  function handleAdminAccessAction(b) {
+    switch (b.dataset.action) {
+      case 'set-admin-pw': {
+        const p1 = document.getElementById('admin-pw1').value, p2 = document.getElementById('admin-pw2').value;
+        if (p1.length < 4) { toast('4文字以上にしてください'); return true; }
+        if (p1 !== p2) { toast('2回の入力が一致しません'); return true; }
+        state.auth.adminSalt = A.randomSalt();
+        state.auth.adminHash = A.adminHash(state.auth.adminSalt, p1);
+        save(); render(); toast('管理者パスワードを設定しました。「ログイン機能を使う」をオンにすると有効になります');
+        return true;
+      }
+      case 'auto-login-ids': {
+        const used = new Set(state.staff.map((p) => A.normId(p.loginId)).filter(Boolean));
+        let n = 0, k = 1;
+        for (const p of state.staff) {
+          if (p.loginId) continue;
+          let id; do { id = 'S' + String(k++).padStart(2, '0'); } while (used.has(id));
+          used.add(id); p.loginId = id; n++;
+        }
+        save(); render(); toast(n ? n + '名にログインIDを振りました（イニシャルなどに書き換えられます）' : 'ログインIDが未設定の人はいません');
+        return true;
+      }
+      case 'issue-pins': case 'reissue-pin': {
+        const targets = b.dataset.action === 'reissue-pin' ? [staffById(b.dataset.staff)].filter(Boolean) : state.staff.filter((p) => p.active && !p.pinHash);
+        if (!targets.length) { toast('PINが未設定の在籍職員はいません'); return true; }
+        if (b.dataset.action === 'reissue-pin' && targets[0].pinHash && !confirm(targets[0].name + ' さんのPINを新しくします。前のPINと、前のリンクから作られた返送コードは使えなくなります。よろしいですか？')) return true;
+        const out = [];
+        for (const p of targets) {
+          if (!p.loginId) { toast('ログインIDのない人がいます。先にログインIDを入れてください'); return true; }
+          const pin = A.randomPin();
+          p.pinHash = A.pinHash(p.id, pin);
+          out.push({ name: p.name, lid: p.loginId, pin });
+        }
+        ui.issued = (ui.issued || []).filter((x) => !out.some((o) => o.lid === x.lid)).concat(out);
+        save(); render();
+        return true;
+      }
+      case 'clear-pin': {
+        const p = staffById(b.dataset.staff);
+        if (p && confirm(p.name + ' さんのPINを消します（ログインできなくなります）。よろしいですか？')) { p.pinHash = ''; save(); render(); }
+        return true;
+      }
+      case 'hide-pins': ui.issued = null; render(); return true;
+      case 'print-pins': {
+        document.getElementById('print-area').innerHTML = '<h1>当直表アシスト ログイン情報</h1>' + (ui.issued || []).map((x) =>
+          '<div class="pin-slip"><b>' + esc(x.name) + ' さん</b><br>ログインID: <b>' + esc(x.lid) + '</b>　PIN: <b>' + esc(x.pin) + '</b><br><small>PINは他の人に教えないでください。</small></div>').join('');
+        window.print();
+        return true;
+      }
+      case 'make-link': {
+        ui.pkgMsg = document.getElementById('pkg-msg').value.trim();
+        ui.pkgRoster = document.getElementById('pkg-roster').checked;
+        if (dupLoginIds().size) { toast('ログインIDが重複しています。直してから作ってください'); return true; }
+        A.makeJoinCode(buildPackage()).then((code) => {
+          ui.link = location.origin + location.pathname + '#' + A.JOIN_KEY + code;
+          render(); toast('リンクを作りました');
+        }).catch((e) => alert('作れませんでした: ' + e.message));
+        return true;
+      }
+      case 'import-replies': importReplies(document.getElementById('reply-input').value); return true;
+      default: return false;
+    }
+  }
+
+  $view.addEventListener('submit', (e) => {
+    const f = e.target.closest('form[data-form]');
+    if (!f) return;
+    e.preventDefault();
+    if (loginLocked()) return;
+    const fd = new FormData(f);
+    if (f.dataset.form === 'admin-login') {
+      if (A.adminHash(state.auth.adminSalt, fd.get('pw') || '') === state.auth.adminHash) { ui.fails = 0; setSession({ role: 'admin' }); ui.tab = 'roster'; render(); }
+      else loginFailed();
+      return;
+    }
+    const lid = A.normId(fd.get('lid')), pin = String(fd.get('pin') || '');
+    if (memberMode()) {
+      const me = member.pkg.staff.find((x) => A.normId(x.lid) === lid && x.ph === A.pinHash(x.id, pin));
+      if (me) { ui.fails = 0; setSession({ role: 'member', staffId: me.id }); ui.mtab = 'wish'; render(); } else loginFailed();
+      return;
+    }
+    const p = state.staff.find((x) => x.active && x.pinHash && A.normId(x.loginId) === lid && x.pinHash === A.pinHash(x.id, pin));
+    if (p) { ui.fails = 0; setSession({ role: 'staff', staffId: p.id }); ui.tab = 'requests'; render(); } else loginFailed();
+  });
+
   // ---------------- イベント ----------------
   document.querySelector('.tabs').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tab]');
@@ -1220,6 +1710,10 @@
   $view.addEventListener('click', (e) => {
     const b = e.target.closest('[data-action]');
     if (!b || b.matches('input[type="checkbox"]')) return;
+    if (handleAccessAction(b)) return;
+    // 職員の端末・ログイン前・職員のログインでは、許した操作だけ
+    if (memberMode() || !isAdmin()) { if (!(isStaffRole() && STAFF_ACTIONS.has(b.dataset.action))) return; }
+    if (handleAdminAccessAction(b)) return;
     const md = monthData();
     switch (b.dataset.action) {
       case 'goto-staff': ui.tab = 'staff'; break;
@@ -1438,6 +1932,17 @@
 
   $view.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.id === 'member-month') { ui.mym = el.value; render(); return; }
+    if (memberMode() || !isAdmin()) return;
+    if (el.dataset.access === 'enabled') {
+      if (el.checked && !confirm('ログイン機能をオンにします。この端末を開くと、管理者パスワードかログインID・PINが必要になります。\n管理者パスワードを忘れると管理者の画面に入れなくなります。よろしいですか？')) { el.checked = false; return; }
+      state.auth.enabled = el.checked;
+      if (el.checked) setSession({ role: 'admin' });
+      save(); render(); toast(el.checked ? 'ログイン機能をオンにしました' : 'ログイン機能をオフにしました');
+      return;
+    }
+    if (el.id === 'pkg-roster') { ui.pkgRoster = el.checked; return; }
+    if (el.id === 'pkg-msg') { ui.pkgMsg = el.value.trim(); return; }
     if (el.matches('select[data-slot]')) {
       const md = monthData();
       const k = el.dataset.slot;
@@ -1491,6 +1996,7 @@
       const p = staffById(el.dataset.staff);
       if (!p) return;
       if (el.dataset.field === 'name') p.name = el.value.trim() || p.name;
+      if (el.dataset.field === 'loginId') p.loginId = el.value.normalize('NFKC').trim();
       if (el.dataset.field === 'type') p.types[el.dataset.type] = el.checked;
       if (el.dataset.field === 'active') p.active = el.checked;
       if (el.dataset.field === 'max') p.maxPerMonth = el.value === '' ? null : Math.max(0, Number(el.value));
@@ -1557,5 +2063,10 @@
   });
 
   if (!storageOk) showStorageWarning();
+  document.querySelector('.app-header').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-action="logout"]');
+    if (b) handleAccessAction(b);
+  });
   render();
+  handleJoin();
 })();
