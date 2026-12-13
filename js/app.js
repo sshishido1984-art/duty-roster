@@ -19,7 +19,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 7, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
+    return { version: 8, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
   }
   function defaultAuth() { return { enabled: false, adminSalt: '', adminHash: '' };
   }
@@ -104,8 +104,17 @@
     if (Array.isArray(obj.rules) && (obj.version || 1) < 7) {
       for (const r of st.rules) if (r.type === 'holidayCompOff' && r.params && !(Number(r.params.before) > 0)) r.params.before = 6;
     }
+    // 版8: 年末年始（12/29〜31・1/2・1/3）を施設の休日に入れる（「診療日にする日」に入れた日は除く）
+    if (Array.isArray(obj.rules) && (obj.version || 1) < 8) {
+      const cal = st.rules.find((r) => r.type === 'clinicCalendar');
+      if (cal) {
+        cal.params = cal.params || {};
+        const work = new Set((cal.params.workDates || []).map((h) => h.date));
+        cal.params.offDates = S.withNewYear(cal.params.offDates).filter((h) => !(work.has(h.date) && S.NEW_YEAR_OFF.some((x) => x.date === h.date)));
+      }
+    }
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
-    st.version = 7;
+    st.version = 8;
     return st;
   }
 

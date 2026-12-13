@@ -43,7 +43,7 @@ function makeStaff(n, opts) {
   }, opts && opts(i)));
 }
 function baseInput(extra) {
-  return Object.assign({ year: 2026, month: 12, staff: makeStaff(10), settings: { cumulativeScope: 'none' } }, extra);
+  return Object.assign({ year: 2026, month: 12, staff: makeStaff(12), settings: { cumulativeScope: 'none' } }, extra);
 }
 function withRules(extraRules, base) {
   return S.defaultRules({}).concat(extraRules.map(([type, o]) => R.createRule(type, o)));
@@ -191,7 +191,7 @@ test('validate が手動の違反を検出する', () => {
 
 console.log('条件エンジン');
 test('入れない日・勤務: タグ「新人」は休日当直に入らない', () => {
-  const staff = makeStaff(10, (i) => (i < 3 ? { tags: ['新人'] } : {}));
+  const staff = makeStaff(12, (i) => (i < 3 ? { tags: ['新人'] } : {}));
   const rules = withRules([['forbid', { params: { staff: { mode: 'tags', tags: ['新人'] }, types: ['holidayNight'] } }]]);
   const r = S.generate(baseInput({ staff, rules }), { seed: 11 });
   assert.strictEqual(r.unfilled.length, 0);
@@ -396,8 +396,8 @@ test('代休は夜勤明けの日には入らない', () => {
 
 console.log('日勤の必要人数（部門ごと）');
 function deptInput(extraRules, extra) {
-  // 病理3人・生化学7人。全員が夜勤に入る
-  const staff = makeStaff(10, (i) => ({ tags: [i < 3 ? '病理' : '生化学'] }));
+  // 病理3人・生化学9人。全員が夜勤に入る（年末年始で休日の枠が増えるため12人）
+  const staff = makeStaff(12, (i) => ({ tags: [i < 3 ? '病理' : '生化学'] }));
   const rules = S.defaultRules({}).concat(extraRules.map(([t, o]) => R.createRule(t, o)));
   return baseInput(Object.assign({ staff, rules }, extra));
 }
@@ -434,8 +434,9 @@ test('休みで人数が足りない日は、チェック結果に出る', () =>
 test('夜勤1回は入りと明けの2日の勤務として出勤日数に数える', () => {
   const input = baseInput({ assignments: { '2026-12-05|holidayNight': 'p0' } });
   const row = S.personalSchedule(input).rows[0];
-  // 12/5(土)入り・12/6(日)明け → 平日の日勤 23日 - 0 + 2日 = 25日
-  const weekdays = S.buildDays(2026, 12, S.defaultSettings()).filter((d) => !d.isHoliday).length;
+  // 12/5(土)入り・12/6(日)明け → 平日の日勤（年末年始 12/29〜31 は休日）+ 2日
+  const weekdays = S.buildDays(2026, 12, S.effectiveSettings(S.defaultSettings(), S.defaultRules({}))).filter((d) => !d.isHoliday).length;
+  assert.strictEqual(weekdays, 20);
   assert.strictEqual(row.totals.workDays, weekdays + 2);
 });
 
@@ -629,6 +630,17 @@ test('土曜を診療日にすると、土曜は平日の枠になり、土曜�
   const r2 = S.recomputeCompOffs(baseInput({ rules: rules.filter((x) => x.type !== 'consecutiveWork'), assignments: { '2026-12-05|weekdayNight': 'p0' } }));
   assert.deepStrictEqual(compOffCount(r2), { p0: 2 });
 });
+test('初期の条件で、年末年始（12/29〜31・1/2・1/3）が休日になる', () => {
+  const cal = S.effectiveSettings(S.defaultSettings(), S.defaultRules({}));
+  for (const d of ['2026-12-29', '2026-12-30', '2026-12-31', '2027-01-02', '2027-01-03', '2027-12-29']) {
+    const c = S.classifyDay(d, cal);
+    assert.ok(c.isHoliday && c.custom === '年末年始', d);
+  }
+  assert.strictEqual(S.classifyDay('2027-01-01', cal).national, '元日');
+  assert.ok(!S.classifyDay('2026-12-28', cal).isHoliday && !S.classifyDay('2027-01-04', cal).isHoliday);
+  // すでに入っている日は重ねない
+  assert.strictEqual(S.withNewYear([{ date: '12-29', name: '御用納め後' }]).length, 5);
+});
 test('第2・第4土曜だけ休み', () => {
   const st = S.effectiveSettings(S.defaultSettings(), calRules({ weeklyOff: ['0'], nthWeeks: ['2', '4'], nthDow: '6' }));
   const sats = ['2026-12-05', '2026-12-12', '2026-12-19', '2026-12-26'].map((d) => S.classifyDay(d, st).isHoliday);
@@ -661,7 +673,7 @@ test('部署を選ぶ絞り込み: 複数の部署を合わせて1つとして�
 });
 test('生化学＋血液を合わせて平日の日勤4人以上・病理2人以上が守られる', () => {
   // 病理3人(d1)・生化学4人(d2)・血液3人(d3)
-  const staff = makeStaff(10, (i) => ({ dept: i < 3 ? 'd1' : i < 7 ? 'd2' : 'd3' }));
+  const staff = makeStaff(12, (i) => ({ dept: i < 3 ? 'd1' : i < 7 ? 'd2' : 'd3' }));
   const rules = S.defaultRules({}).concat([
     R.createRule('dayStaffMin', { params: { staff: { mode: 'depts', depts: ['d1'] }, min: 2, dayFilter: { kind: 'weekday', dows: [] } } }),
     R.createRule('dayStaffMin', { params: { staff: { mode: 'depts', depts: ['d2', 'd3'] }, min: 4, dayFilter: { kind: 'weekday', dows: [] } } }),

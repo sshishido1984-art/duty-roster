@@ -59,12 +59,19 @@
   }
 
   /** 初期状態の条件セット（旧版の設定からの移行にも使う） */
+  /** 年末年始の休日（毎年）: 12/29〜12/31、1/2・1/3（1/1 は祝日） */
+  const NEW_YEAR_OFF = ['12-29', '12-30', '12-31', '01-02', '01-03'].map((date) => ({ date, name: '年末年始' }));
+  /** 施設の休日に、年末年始のうち入っていない日を足す */
+  function withNewYear(list) {
+    const have = new Set((list || []).map((h) => h.date));
+    return (list || []).concat(NEW_YEAR_OFF.filter((h) => !have.has(h.date)).map((h) => Object.assign({}, h)));
+  }
   function defaultRules(settings) {
     const s = Object.assign(defaultSettings(), settings || {});
     return [
       R.createRule('clinicCalendar', { params: {
         weeklyOff: s.saturdayAsHoliday === false ? ['0'] : ['0', '6'], national: true,
-        offDates: (s.customHolidays || []).map((h) => ({ date: h.date, name: h.name || '施設休日' })),
+        offDates: withNewYear((s.customHolidays || []).map((h) => ({ date: h.date, name: h.name || '施設休日' }))),
       } }),
       R.createRule('sameDay', { params: { allowDayNight: !!s.allowSameDayDayNight } }),
       R.createRule('restInterval', { params: { days: Math.max(1, Number(s.restDays) || 1) }, enabled: Number(s.restDays) !== 0 }),
@@ -950,7 +957,7 @@
   }
 
   return {
-    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, shiftCountRules, effectiveSettings, shiftTimes, personalSchedule,
+    SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, shiftCountRules, withNewYear, NEW_YEAR_OFF, effectiveSettings, shiftTimes, personalSchedule,
     ymd, ymKey, daysInMonth, addMonths, toDayNum, fromDayNum,
     classifyDay, buildDays, buildSlots, typesForDay,
     generate, validate, candidateReasons, recomputeCompOffs,
