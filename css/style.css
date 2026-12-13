@@ -373,3 +373,13 @@ table.roster-view tr.is-sun td:first-child { color: #c0392b; } table.roster-view
   body.member-mode .app-header .sub { display: none; }
   .wc-day { min-height: 3.1rem; }
 }
+/* みんなの希望（閲覧のみ） */
+table.wish-all { border-collapse: collapse; font-size: .85rem; }
+table.wish-all th, table.wish-all td { border: 1px solid var(--line); padding: .15rem .3rem; text-align: center; min-width: 1.7rem; }
+table.wish-all th.sticky { position: sticky; left: 0; background: var(--paper, #fff); z-index: 1; text-align: left; white-space: nowrap; }
+table.wish-all thead .is-sun, table.wish-all td.is-sun { color: #c0392b; } table.wish-all thead .is-sat { color: #1f5fbf; }
+table.wish-all td.is-sun, table.wish-all td.is-sat { background: #fafafa; }
+table.wish-all td.ng { background: #fdecea; } table.wish-all td.leave { background: #eef2f7; } table.wish-all td.wish { background: #eaf7ee; } table.wish-all td.wishNight { background: #efeaf9; }
+table.wish-all td.autoOff span, table.wish-all td.off span { color: #999; }
+table.wish-all tr.mine th.sticky { background: #fff3c4; } table.wish-all tr.mine td { box-shadow: inset 0 2px 0 #f0c419, inset 0 -2px 0 #f0c419; }
+table.wish-all td span { font-weight: 700; }

@@ -1327,7 +1327,29 @@
     const id = session.staffId;
     return '<section class="card wide"><h2>' + esc(staffName(id)) + ' さんの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">月は画面上の ‹ › で切り替えます。入れた印はすぐに保存され、管理者が勤務表を作るときに使われます。「代」は代休で、管理者が決めます。</p>' +
-      wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true) + '</section>';
+      wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true) + '</section>' +
+      '<section class="card wide"><h2>みんなの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
+      '<p class="hint">勤務の調整・交渉のための一覧です（閲覧のみ）。あなたの行に色を付けています。</p>' +
+      allWishesTable(calDays(ui.y, ui.m), state.staff.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name })), (sid, date) => markOf(md, sid, date), id) + '</section>';
+  }
+  /** みんなの希望（閲覧のみ）。people: [{id, name}]、getMark(id, date) */
+  function allWishesTable(days, people, getMark, myId) {
+    const avail = days.map(() => 0);
+    let html = '<div class="table-wrap"><table class="wish-all"><thead><tr><th class="sticky">職員</th>' +
+      days.map((d) => '<th class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '" title="' + esc(d.name || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + DOW[d.dow] + '</small></th>').join('') +
+      '<th>×</th><th>休</th><th>○</th><th>夜</th></tr></thead><tbody>';
+    for (const p of people) {
+      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0 };
+      html += '<tr' + (p.id === myId ? ' class="mine"' : '') + '><th class="sticky">' + esc(p.name) + '</th>' + days.map((d, i) => {
+        const v = getMark(p.id, d.date);
+        if (cnt[v] !== undefined) cnt[v]++;
+        if (v === 'wish' || v === 'wishNight') avail[i]++;
+        const label = v === 'autoOff' || v === 'off' ? '代' : v ? MARKS[v].label : '';
+        return '<td class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + ' ' + v + '"><span class="mark-' + v + '">' + label + '</span></td>';
+      }).join('') + MY_MARKS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
+    }
+    html += '</tbody><tfoot><tr><th class="sticky">○・夜の人数</th>' + avail.map((n) => '<td class="num">' + (n || '') + '</td>').join('') + '<td colspan="4"></td></tr></tfoot></table></div>';
+    return html + '<p class="hint">' + MY_MARKS.map((k) => MARKS[k].label + '＝' + MARKS[k].name).join('　') + '　代＝代休</p>';
   }
   function renderRosterView(head, rows, days, myName) {
     let html = '<div class="table-wrap"><table class="roster-view"><thead><tr>' + head.map((h, i) => '<th>' + esc(i === 0 ? '日' : h) + '</th>').join('') + '</tr></thead><tbody>';
@@ -1379,7 +1401,23 @@
     let html = '<section class="toolbar member-bar">' +
       (yms.length > 1 ? '<select id="member-month" aria-label="対象月">' + yms.map((k) => '<option value="' + k + '"' + (k === ym ? ' selected' : '') + '>' + Number(k.slice(0, 4)) + '年' + Number(k.slice(5)) + '月</option>').join('') + '</select>' : '<b>' + y + '年' + m + '月</b>') +
       '<button type="button" class="btn small' + (tab === 'wish' ? ' active' : '') + '" data-action="member-tab" data-tab2="wish">希望の入力</button>' +
+      '<button type="button" class="btn small' + (tab === 'all' ? ' active' : '') + '" data-action="member-tab" data-tab2="all">みんなの希望</button>' +
       '<button type="button" class="btn small' + (tab === 'roster' ? ' active' : '') + '" data-action="member-tab" data-tab2="roster">勤務表</button></section>' + info;
+    if (tab === 'all') {
+      const dr = memberDraft(me, ym);
+      const people = pkg.people || pkg.staff.map((x) => ({ id: x.id, name: x.name }));
+      const dn = (date) => Number(date.slice(8));
+      const getMark = (sid, date) => {
+        if (sid === me.id) return draftMark(dr, mo, date);
+        const mk = (mo.marks || {})[sid] || {};
+        for (const k of MY_MARKS) if ((mk[k] || []).includes(dn(date))) return k;
+        return (mk.off || []).includes(dn(date)) ? 'autoOff' : '';
+      };
+      html += '<section class="card wide"><h2>みんなの希望（' + y + '年' + m + '月）</h2>' +
+        '<p class="hint">勤務の調整・交渉のための一覧です（閲覧のみ）。ほかの人の分は、リンクを受け取った時点の内容です（新しいリンクを受け取ると更新されます）。あなたの行は、この端末で入力中の内容です。</p>' +
+        allWishesTable(mo.days, people, getMark, me.id) + '</section>';
+      return html + memberFooter();
+    }
     if (tab === 'roster') {
       html += mo.roster ? '<section class="card wide"><h2>' + y + '年' + m + '月の勤務表</h2><p class="hint">あなたの勤務に色を付けています。配布された時点の内容です（その後の変更は、新しいリンクを受け取ると反映されます）。</p>' + renderRosterView(mo.roster.head, mo.roster.rows, mo.days, me.name) + '</section>'
         : '<section class="card"><p>この月の勤務表は、まだ配布されていません。</p></section>';
@@ -1447,7 +1485,7 @@
       '</tbody></table></div></section>';
 
     html += '<section class="card wide"><h2>職員への配布リンク（' + ui.y + '年' + ui.m + '月）</h2>' +
-      '<p class="hint">職員が<b>自分のスマホやPC</b>で希望を入れるためのリンクです。リンクを開いた端末は職員用の画面になり、ログインID＋PINでログインして希望を入れ、「返送コード」を管理者に送ります。サーバーを使わないため、データはリンクの中に入っています（ログインID・名前・PINのハッシュ・入力済みの希望' + '・勤務表）。<b>職場の中だけで共有</b>してください。</p>' +
+      '<p class="hint">職員が<b>自分のスマホやPC</b>で希望を入れるためのリンクです。リンクを開いた端末は職員用の画面になり、ログインID＋PINでログインして希望を入れ、「返送コード」を管理者に送ります。サーバーを使わないため、データはリンクの中に入っています（ログインID・名前・PINのハッシュ・全員の入力済みの希望・勤務表。職員の画面の「みんなの希望」で、全員の希望を閲覧できます）。<b>職場の中だけで共有</b>してください。</p>' +
       '<p class="hint">対象: ログインIDとPINのある在籍職員 ' + ready.length + '名' + (state.staff.filter((p) => p.active).length > ready.length ? '（未設定の人はログインできません）' : '') + '。月は画面上の ‹ › で切り替えます。</p>' +
       '<label class="check-inline"><input type="checkbox" id="pkg-roster"' + (ui.pkgRoster !== false ? ' checked' : '') + '> この月の勤務表も見られるようにする（作成済みのとき）</label><br>' +
       '<input type="text" id="pkg-msg" class="wide-input" placeholder="職員へのメッセージ（例: 1月分の希望は12/20までに送ってください）" value="' + esc(ui.pkgMsg || '') + '"> ' +
@@ -1471,9 +1509,10 @@
     const days = calDays(ui.y, ui.m);
     const md = peekMonth(key) || {};
     const people = state.staff.filter((p) => p.active && p.loginId && p.pinHash);
+    const everyone = state.staff.filter((p) => p.active); // みんなの希望には、ログインできない人の分も載せる
     const dn = (list) => (list || []).map((d) => Number(String(d).slice(8))).filter((n) => n >= 1);
     const marks = {};
-    for (const p of people) {
+    for (const p of everyone) {
       const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).map((c) => c.date)) };
       for (const k of Object.keys(o)) if (!o[k].length) delete o[k];
       if (Object.keys(o).length) marks[p.id] = o;
@@ -1486,6 +1525,7 @@
     return {
       k: 'duty-roster-member', v: 1, at: Date.now(), msg: ui.pkgMsg || '',
       staff: people.map((p) => ({ id: p.id, name: p.name, lid: p.loginId, ph: p.pinHash })),
+      people: everyone.map((p) => ({ id: p.id, name: p.name })),
       months: { [key]: { days, marks, roster } },
     };
   }
@@ -1543,7 +1583,7 @@
     try { pkg = await A.readJoinCode(code); } catch (e) { alert('リンクを読み込めませんでした（途中で切れている可能性があります）: ' + e.message); return; }
     const old = member && member.pkg;
     member = member || {};
-    member.pkg = { k: pkg.k, v: pkg.v, at: pkg.at, msg: pkg.msg, staff: pkg.staff, months: Object.assign({}, old && old.months, pkg.months) };
+    member.pkg = { k: pkg.k, v: pkg.v, at: pkg.at, msg: pkg.msg, staff: pkg.staff, people: pkg.people, months: Object.assign({}, old && old.months, pkg.months) };
     // 新しく届いた月の希望は、管理者側の内容から入れ直す（まだ送っていない入力は残す）
     for (const [sid, byYm] of Object.entries(member.drafts || {})) for (const k of Object.keys(pkg.months)) if (byYm[k] && !byYm[k].changed) delete byYm[k];
     saveMember();
