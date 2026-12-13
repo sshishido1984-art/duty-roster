@@ -1230,10 +1230,23 @@
       '<p class="hint">土曜を診療日にする、第2・第4土曜だけ休みにする、年末年始などの施設の休日、祝日に診療する日は、「条件」タブの「休日・診療日」で設定します。</p>' +
       '<button type="button" class="btn" data-action="goto-rules">条件タブを開く</button></section>';
 
-    html += '<section class="card"><h2>' + ui.y + '年の祝日（自動計算）</h2>' +
-      (hol.length ? '<ul class="holiday-list">' + hol.map((h) => '<li><span>' + mdLabel(h.date) + '（' + DOW[new Date(h.date + 'T00:00:00Z').getUTCDay()] + '）</span> ' + esc(h.name) + '</li>').join('') + '</ul>'
-        : '<p class="warn-text">この年は祝日の自動計算の対象外です（対応: ' + H.MIN_YEAR + '〜' + H.MAX_YEAR + '年）。施設独自の休日で登録してください。</p>') +
-      '<p class="hint">祝日は「国民の祝日に関する法律」に沿って計算しています。春分の日・秋分の日は近似式による計算のため、国立天文台が毎年2月に公表する翌年の暦要項（内閣府の祝日一覧）と照合してください。法改正による変更は自動では反映されません。</p></section>';
+    // 祝日（自動計算）に、「休日・診療日」の条件で決めた施設の休日（年末年始など）を合わせて並べる
+    const cal = calSettings();
+    const items = new Map();
+    for (const h of hol) items.set(h.date, { date: h.date, name: h.name, kind: 'national' });
+    for (let dt = new Date(Date.UTC(ui.y, 0, 1)); dt.getUTCFullYear() === ui.y; dt.setUTCDate(dt.getUTCDate() + 1)) {
+      const date = dt.toISOString().slice(0, 10);
+      const c = S.classifyDay(date, cal);
+      if (c.custom && !items.has(date)) items.set(date, { date, name: c.custom, kind: 'custom' });
+      if (items.has(date) && !c.isHoliday) items.get(date).clinic = c.clinicDay || '診療日';
+    }
+    const list = [...items.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
+    html += '<section class="card"><h2>' + ui.y + '年の祝日・施設の休日</h2>' +
+      (hol.length ? '' : '<p class="warn-text">この年は祝日の自動計算の対象外です（対応: ' + H.MIN_YEAR + '〜' + H.MAX_YEAR + '年）。「条件」タブの「休日・診療日」で施設の休日として登録してください。</p>') +
+      (list.length ? '<ul class="holiday-list">' + list.map((h) => '<li' + (h.kind === 'custom' ? ' class="custom"' : '') + '><span>' + mdLabel(h.date) + '（' + DOW[new Date(h.date + 'T00:00:00Z').getUTCDay()] + '）</span> ' + esc(h.name) +
+        (h.kind === 'custom' ? ' <small class="tag-custom">施設</small>' : '') + (h.clinic ? ' <small class="tag-clinic">' + esc(h.clinic) + '（休日にしない）</small>' : '') + '</li>').join('') + '</ul>' : '') +
+      '<p class="hint"><small class="tag-custom">施設</small> は「条件」タブの「休日・診療日」で決めた施設の休日（年末年始など）です。毎週の休み（土日など）はここには載せていません。' +
+      '祝日は「国民の祝日に関する法律」に沿って計算しています。春分の日・秋分の日は近似式による計算のため、国立天文台が毎年2月に公表する翌年の暦要項（内閣府の祝日一覧）と照合してください。法改正による変更は自動では反映されません。</p></section>';
     return html;
   }
 
