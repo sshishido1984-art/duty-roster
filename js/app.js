@@ -50,6 +50,8 @@
     st.staff = Array.isArray(obj.staff) ? obj.staff.map((p) => ({
       id: String(p.id), name: String(p.name || ''), active: p.active !== false,
       maxPerMonth: p.maxPerMonth === '' || p.maxPerMonth === undefined ? null : p.maxPerMonth,
+      nightMax: p.nightMax === '' || p.nightMax === undefined || p.nightMax === null ? null : Number(p.nightMax),
+      dutyPreset: p.dutyPreset ? String(p.dutyPreset) : '',
       types: Object.assign({ weekdayNight: true, holidayDay: true, holidayNight: true }, p.types || {}),
       tags: Array.isArray(p.tags) ? p.tags.map(String) : [],
       workDows: Array.isArray(p.workDows) ? p.workDows.map(Number) : DEFAULT_WORK_DOWS.slice(),
@@ -133,7 +135,7 @@
     key = key || ym();
     if (!state.months[key]) state.months[key] = {};
     const md = state.months[key];
-    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'wishNight', 'leave', 'compOff']) if (!md[f]) md[f] = {};
+    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'wishNight', 'wishDay', 'leave', 'compOff']) if (!md[f]) md[f] = {};
     return md;
   }
   function peekMonth(key) { return state.months[key] || null; }
@@ -220,7 +222,7 @@
     }
     return {
       year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, empTypes: state.empTypes, settings: state.settings, rules: state.rules,
-      unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, assignments: md.assignments, locks: md.locks,
+      unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, wishDay: md.wishDay, assignments: md.assignments, locks: md.locks,
       leave, compOff, external: adj.external, priorCounts: priorCounts(),
     };
   }
@@ -446,7 +448,7 @@
     }
     const [kDate, kType] = key.split('|');
     const overnight = state.settings.shiftDefs[kType] && state.settings.shiftDefs[kType].end <= state.settings.shiftDefs[kType].start;
-    const wish = (id) => ((md.wishNight[id] || []).includes(kDate) && overnight ? ' ★夜勤希望' : (md.wishes[id] || []).includes(kDate) ? ' ★希望' : '');
+    const wish = (id) => ((md.wishNight[id] || []).includes(kDate) && overnight ? ' ★夜勤希望' : (md.wishDay[id] || []).includes(kDate) ? (overnight ? ' ▲日勤希望の日' : ' ★日勤希望') : (md.wishes[id] || []).includes(kDate) ? ' ★希望' : '');
     const opt = (p, prefix, suffix) => '<option value="' + esc(p.id) + '"' + (p.id === current ? ' selected' : '') + '>' + prefix + esc(p.name) + suffix + '</option>';
     let opts = '<option value="">— 未割当 —</option>';
     if (ok.length) opts += '<optgroup label="割当可能">' + ok.map(({ p }) => opt(p, '', wish(p.id))).join('') + '</optgroup>';
@@ -742,16 +744,18 @@
     leave: { label: '年', name: '年休', desc: '出勤せず、夜勤・休日日勤にも入れない' },
     wish: { label: '○', name: '希望日', desc: 'どの勤務でもよいので、できるだけ夜勤・休日日勤に入れる' },
     wishNight: { label: '夜', name: '夜勤希望', desc: 'その日の夜勤（入り）にできるだけ入れる' },
+    wishDay: { label: '日', name: '日勤希望', desc: '休日はその日の休日日勤にできるだけ入れる。平日は夜勤の入り・明け・代休をできるだけ入れない' },
     off: { label: '代', name: '代休（手動）', desc: '手で決めた代休。自動作成でも動かさない' },
   };
-  const CYCLE = ['', 'ng', 'leave', 'wish', 'wishNight', 'off'];
-  const MARK_KEYS = ['ng', 'leave', 'wish', 'wishNight', 'off'];
+  const CYCLE = ['', 'ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
+  const MARK_KEYS = ['ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
 
   function markOf(md, id, date) {
     if ((md.unavailable[id] || []).includes(date)) return 'ng';
     if ((md.leave[id] || []).includes(date)) return 'leave';
     if ((md.wishes[id] || []).includes(date)) return 'wish';
     if ((md.wishNight[id] || []).includes(date)) return 'wishNight';
+    if ((md.wishDay[id] || []).includes(date)) return 'wishDay';
     const c = (md.compOff[id] || []).find((x) => x.date === date);
     if (c) return c.auto ? 'autoOff' : 'off';
     return '';
@@ -775,10 +779,10 @@
       '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>日</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
-      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
+      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, wishDay: 0, off: 0 };
       html += '<tr><th class="sticky">' + esc(p.name) + '</th>' + days.map((d) => {
         const v = markOf(md, p.id, d.date);
         if (v) cnt[v === 'autoOff' ? 'off' : v]++;
@@ -786,20 +790,21 @@
         const label = v === 'autoOff' ? '代' : v ? MARKS[v].label : '';
         return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + '"><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
           esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '')) + '">' + label + '</button></td>';
-      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.wishNight + '</td><td class="num">' + cnt.off + '</td></tr>';
+      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.wishNight + '</td><td class="num">' + cnt.wishDay + '</td><td class="num">' + cnt.off + '</td></tr>';
     }
     return html + '</tbody></table></div>';
   }
 
   function setMark(md, id, date, mark) {
     const rm = (obj) => { obj[id] = (obj[id] || []).filter((d) => d !== date); };
-    rm(md.unavailable); rm(md.leave); rm(md.wishes); rm(md.wishNight);
+    rm(md.unavailable); rm(md.leave); rm(md.wishes); rm(md.wishNight); rm(md.wishDay);
     md.compOff[id] = (md.compOff[id] || []).filter((c) => c.date !== date);
     const add = (obj) => { obj[id] = (obj[id] || []).concat(date).sort(); };
     if (mark === 'ng') add(md.unavailable);
     if (mark === 'leave') add(md.leave);
     if (mark === 'wish') add(md.wishes);
     if (mark === 'wishNight') add(md.wishNight);
+    if (mark === 'wishDay') add(md.wishDay);
     if (mark === 'off') md.compOff[id] = md.compOff[id].concat({ date, auto: false }).sort((a, b) => (a.date < b.date ? -1 : 1));
     if (!md.compOff[id].length) delete md.compOff[id];
   }
@@ -1069,15 +1074,17 @@
     const unsetN = state.staff.filter((p) => !p.dept || !deptById(p.dept) || !p.empType || !empTypeById(p.empType)).length;
     html += '<section class="card wide"><h2>登録済みの職員（' + state.staff.length + '名）</h2>' +
       (unsetN ? '<p class="hint">部署・雇用区分が未設定の職員が ' + unsetN + '名います。 <button type="button" class="btn small" data-action="auto-assign">試用向けに自動で振り分ける</button></p>' : '') +
-      '<p class="hint">チェックを外した勤務区分には割り当てません。「月上限」が空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
+      '<p class="hint">チェックを外した勤務区分には割り当てません。<b>勤務の制限</b>で「夜勤免除」「休日日勤免除」「夜勤は月1回のみ」「休日日勤のみ」などを選ぶと、左のチェックと「夜勤 月上限」がまとめて設定されます（休日日勤のみ＝夜勤免除と同じ設定です）。「夜勤 月上限」は平日夜勤と休日夜勤を合わせた回数、「月上限」はすべての当直を合わせた回数で、空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
       '<b>出勤曜日</b>: チェックのない日には当直（夜勤・休日日勤）を入れません（勤務の始まる日で判定。「祝」は祝日・施設の休日）。平日の通常勤務と連続勤務の計算にも使います。既定は全職員 月〜金、正職員だけ土日祝も出勤日です（雇用区分を選ぶと区分の既定が入ります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
-      '<th>月上限</th><th>部署</th><th>雇用区分</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
+      '<th>勤務の制限</th><th>夜勤<br>月上限</th><th>月上限</th><th>部署</th><th>雇用区分</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
     state.staff.forEach((p, idx) => {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
       html += '<tr' + (p.active ? '' : ' class="inactive"') + '>' +
         '<td><input type="text" value="' + esc(p.name) + '" data-field="name" data-staff="' + esc(p.id) + '" aria-label="名前"></td>' +
         TYPES.map((t) => '<td class="center"><input type="checkbox" data-field="type" data-type="' + t.id + '" data-staff="' + esc(p.id) + '"' + (p.types[t.id] ? ' checked' : '') + ' aria-label="' + esc(t.label) + '"></td>').join('') +
+        '<td>' + dutyPresetSelect(p) + '</td>' +
+        '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.nightMax ?? '') + '" data-field="nightMax" data-staff="' + esc(p.id) + '" aria-label="夜勤の月上限"></td>' +
         '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.maxPerMonth ?? '') + '" data-field="max" data-staff="' + esc(p.id) + '" aria-label="月上限"></td>' +
         '<td>' + deptSelect(p) + '</td>' +
         '<td>' + empTypeSelect(p) + '</td>' +
@@ -1089,6 +1096,38 @@
         '<button type="button" class="btn small danger" data-action="delete-staff" data-staff="' + esc(p.id) + '">削除</button></td></tr>';
     });
     return html + '</tbody></table></div></section>';
+  }
+
+  // ---------------- 職員ごとの勤務の制限（夜勤免除など） ----------------
+  const ALL_ON = { weekdayNight: true, holidayDay: true, holidayNight: true };
+  const DUTY_PRESETS = [
+    { v: 'normal', label: '制限なし', types: ALL_ON, nightMax: null },
+    { v: 'noNight', label: '夜勤免除', types: { weekdayNight: false, holidayDay: true, holidayNight: false }, nightMax: null },
+    { v: 'noHolidayDay', label: '休日日勤免除', types: { weekdayNight: true, holidayDay: false, holidayNight: true }, nightMax: null },
+    { v: 'nightOnce', label: '夜勤は月1回のみ', types: ALL_ON, nightMax: 1 },
+    { v: 'holidayDayOnly', label: '休日日勤のみ', types: { weekdayNight: false, holidayDay: true, holidayNight: false }, nightMax: null },
+    { v: 'none', label: '当直なし（すべて免除）', types: { weekdayNight: false, holidayDay: false, holidayNight: false }, nightMax: null },
+  ];
+  /** 今の設定に合う制限（選んだものが今の設定と合っていればそれ。手で変えたら「個別設定」） */
+  function dutyPresetOf(p) {
+    const same = (d) => TYPES.every((t) => !!p.types[t.id] === !!d.types[t.id]) && (p.nightMax ?? null) === d.nightMax;
+    const chosen = DUTY_PRESETS.find((d) => d.v === p.dutyPreset);
+    if (chosen && same(chosen)) return chosen.v;
+    const hit = DUTY_PRESETS.find(same);
+    return hit ? hit.v : 'custom';
+  }
+  function dutyPresetSelect(p) {
+    const cur = dutyPresetOf(p);
+    return '<select data-field="dutyPreset" data-staff="' + esc(p.id) + '" aria-label="勤務の制限"' + (cur !== 'normal' ? ' class="preset-on"' : '') + '>' +
+      DUTY_PRESETS.map((d) => '<option value="' + d.v + '"' + (cur === d.v ? ' selected' : '') + '>' + esc(d.label) + '</option>').join('') +
+      (cur === 'custom' ? '<option value="custom" selected>個別設定</option>' : '') + '</select>';
+  }
+  function applyDutyPreset(p, v) {
+    const d = DUTY_PRESETS.find((x) => x.v === v);
+    if (!d) return;
+    p.types = Object.assign({}, d.types);
+    p.nightMax = d.nightMax;
+    p.dutyPreset = v;
   }
 
   function addStaff(names) {
@@ -1282,9 +1321,9 @@
   // 職員の端末: 管理者が作った「配布リンク」を開くと職員用の画面になり、希望を入れて「返送コード」を管理者に送る。
   const STAFF_TABS = ['requests', 'roster', 'personal'];
   const STAFF_ACTIONS = new Set(['req-mode', 'print-personal', 'export-personal-csv', 'my-req']);
-  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight'];
+  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight', 'wishDay'];
   const MY_CYCLE = [''].concat(MY_MARKS);
-  const FIELD_OF = { ng: 'unavailable', leave: 'leave', wish: 'wishes', wishNight: 'wishNight' };
+  const FIELD_OF = { ng: 'unavailable', leave: 'leave', wish: 'wishes', wishNight: 'wishNight', wishDay: 'wishDay' };
 
   function readSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
   let session = readSession();
@@ -1349,7 +1388,7 @@
         '<p class="hint">' + MY_MARKS.map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '＝' + MARKS[k].desc).join('／') + '。' +
         (mode === 'cycle' ? '日付を押すたびに ' + MY_CYCLE.slice(1).map((k) => MARKS[k].label).join(' → ') + ' → 空欄 と切り替わります。' : '') + '</p>';
     }
-    const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
+    const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, wishDay: 0, off: 0 };
     html += '<div class="wish-cal" role="grid"><div class="wc-head">' + ['日', '月', '火', '水', '木', '金', '土'].map((w, i) => '<span class="' + (i === 0 ? 'is-sun' : i === 6 ? 'is-sat' : '') + '">' + w + '</span>').join('') + '</div><div class="wc-body">';
     html += '<span class="wc-blank"></span>'.repeat(days[0] ? days[0].dow : 0);
     for (const d of days) {
@@ -1390,18 +1429,18 @@
     const avail = days.map(() => 0);
     let html = '<div class="table-wrap"><table class="wish-all"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '" title="' + esc(d.name || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + DOW[d.dow] + '</small></th>').join('') +
-      '<th>×</th><th>年</th><th>○</th><th>夜</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>日</th></tr></thead><tbody>';
     for (const p of people) {
-      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0 };
+      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, wishDay: 0 };
       html += '<tr' + (p.id === myId ? ' class="mine"' : '') + '><th class="sticky">' + esc(p.name) + '</th>' + days.map((d, i) => {
         const v = getMark(p.id, d.date);
         if (cnt[v] !== undefined) cnt[v]++;
-        if (v === 'wish' || v === 'wishNight') avail[i]++;
+        if (v === 'wish' || v === 'wishNight' || v === 'wishDay') avail[i]++;
         const label = v === 'autoOff' || v === 'off' ? '代' : v ? MARKS[v].label : '';
         return '<td class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + ' ' + v + '"><span class="mark-' + v + '">' + label + '</span></td>';
       }).join('') + MY_MARKS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
     }
-    html += '</tbody><tfoot><tr><th class="sticky">○・夜の人数</th>' + avail.map((n) => '<td class="num">' + (n || '') + '</td>').join('') + '<td colspan="4"></td></tr></tfoot></table></div>';
+    html += '</tbody><tfoot><tr><th class="sticky">○・夜・日の人数</th>' + avail.map((n) => '<td class="num">' + (n || '') + '</td>').join('') + '<td colspan="' + MY_MARKS.length + '"></td></tr></tfoot></table></div>';
     return html + '<p class="hint">' + MY_MARKS.map((k) => MARKS[k].label + '＝' + MARKS[k].name).join('　') + '　代＝代休</p>';
   }
   function renderRosterView(head, rows, days, myName) {
@@ -1430,7 +1469,7 @@
     const mine = member.drafts[me.id] = member.drafts[me.id] || {};
     if (!mine[ym]) {
       const src = ((member.pkg.months[ym] || {}).marks || {})[me.id] || {};
-      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: (src.wish || []).slice(), wishNight: (src.wishNight || []).slice(), changed: false };
+      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: (src.wish || []).slice(), wishNight: (src.wishNight || []).slice(), wishDay: (src.wishDay || []).slice(), changed: false };
     }
     return mine[ym];
   }
@@ -1550,7 +1589,7 @@
     html += '</section>';
 
     html += '<section class="card wide"><h2>職員から届いた希望の取り込み</h2>' +
-      '<p class="hint">職員から届いた返送コード（DRW1. で始まる文字列）を貼り付けてください。メールの本文ごと、複数人分をまとめて貼っても読み取れます。その職員のその月の × 年 ○ 夜 を、届いた内容で置き換えます（手で入れた代休は、同じ日に印があれば外れます）。</p>' +
+      '<p class="hint">職員から届いた返送コード（DRW1. で始まる文字列）を貼り付けてください。メールの本文ごと、複数人分をまとめて貼っても読み取れます。その職員のその月の × 年 ○ 夜 日 を、届いた内容で置き換えます（手で入れた代休は、同じ日に印があれば外れます）。</p>' +
       '<textarea id="reply-input" class="code-box" rows="4" placeholder="DRW1.z…"></textarea>' +
       '<div class="btn-row"><button type="button" class="btn primary small" data-action="import-replies">取り込む</button></div>' +
       (ui.importLog ? '<div class="import-log">' + ui.importLog + '</div>' : '') + '</section>';
@@ -1566,7 +1605,7 @@
     const dn = (list) => (list || []).map((d) => Number(String(d).slice(8))).filter((n) => n >= 1);
     const marks = {};
     for (const p of everyone) {
-      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).map((c) => c.date)) };
+      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), wishDay: dn((md.wishDay || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).map((c) => c.date)) };
       for (const k of Object.keys(o)) if (!o[k].length) delete o[k];
       if (Object.keys(o).length) marks[p.id] = o;
     }
@@ -1605,7 +1644,7 @@
       apply.push(r);
       log.push('<li>' + label + ': ' + MY_MARKS.map((f) => MARKS[f].label + (r.marks[f] || []).length).join(' ') + '</li>');
     }
-    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 年 ○ 夜 は、届いた内容で置き換わります。よろしいですか？')) return;
+    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 年 ○ 夜 日 は、届いた内容で置き換わります。よろしいですか？')) return;
     const keep = { y: ui.y, m: ui.m };
     for (const r of apply) {
       const [y, m] = r.ym.split('-').map(Number);
@@ -2093,6 +2132,8 @@
       if (el.dataset.field === 'type') p.types[el.dataset.type] = el.checked;
       if (el.dataset.field === 'active') p.active = el.checked;
       if (el.dataset.field === 'max') p.maxPerMonth = el.value === '' ? null : Math.max(0, Number(el.value));
+      if (el.dataset.field === 'nightMax') p.nightMax = el.value === '' ? null : Math.max(0, Number(el.value));
+      if (el.dataset.field === 'dutyPreset') applyDutyPreset(p, el.value);
       if (el.dataset.field === 'dept') p.dept = el.value;
       if (el.dataset.field === 'empType') { p.empType = el.value; applyEmpDows(p); }
       if (el.dataset.field === 'tags') p.tags = [...new Set(el.value.split(/[、,，\s]+/).map((s) => s.trim()).filter(Boolean))];

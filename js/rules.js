@@ -499,14 +499,22 @@
   register({
     id: 'wishes',
     name: '希望日を優先',
-    description: '「不可日・年休・希望」で ○（希望日: どの勤務でもよい）や 夜（夜勤希望: その日の夜勤に入りたい）を付けた日に、できるだけ割り当てます。夜勤希望の日は、夜勤（日をまたぐ勤務）に入ったときだけ希望どおりとみなします。',
+    description: '「不可日・年休・希望」で ○（希望日: どの勤務でもよい）、夜（夜勤希望: その日の夜勤に入りたい）、日（日勤希望: 日勤で働きたい）を付けた日に、できるだけ希望どおりにします。夜勤希望の日は夜勤（日をまたぐ勤務）に入ったときだけ、日勤希望の日は休日日勤に入ったときだけ希望どおりとみなします。日勤希望の日には、夜勤の入り・明けと代休をできるだけ入れません。',
     example: '',
     levels: ['soft'], defaultLevel: 'soft', defaultWeight: 6,
     params: [
       { key: 'nightBonus', label: '夜勤希望の優先度（○の何倍か）', type: 'number', min: 0, max: 5, default: 1.5, help: '1 = ○ と同じ。大きいほど夜勤希望を優先します' },
+      { key: 'dayBonus', label: '日勤希望の優先度（○の何倍か）', type: 'number', min: 0, max: 5, default: 1.5, help: '休日の日勤希望を、休日日勤に入れる優先度。平日の日勤希望の日には、夜勤の入り・明けと代休をこの強さで避けます' },
     ],
-    summary: (p) => '希望日（○）・夜勤希望（夜）にできるだけ割り当てる' + (p.nightBonus !== 1 ? '（夜勤希望は ' + p.nightBonus + ' 倍で優先）' : ''),
+    summary: (p) => '希望日（○）・夜勤希望（夜）・日勤希望（日）にできるだけ合わせる' + (p.nightBonus !== 1 ? '（夜勤希望は ' + p.nightBonus + ' 倍で優先）' : ''),
     _hit(v, id, a, p) {
+      const dayB = p.dayBonus === undefined ? 1.5 : Number(p.dayBonus);
+      const wd = v.wishDay(id);
+      if (wd.size) {
+        const night = v.isOvernight(a.type);
+        if (wd.has(a.date)) return night ? -dayB : dayB;           // 日勤希望の日: 休日日勤なら希望どおり、夜勤の入りは避ける
+        if (night && wd.has(v.dateOf(v.dayNum(a.date) + 1))) return -dayB; // 明けが日勤希望の日
+      }
       if (v.wishNight(id).has(a.date) && v.isOvernight(a.type)) return p.nightBonus;
       return v.wishes(id).has(a.date) ? 1 : 0;
     },
@@ -516,6 +524,8 @@
       return -n;
     },
     pickCost(v, id, slot, p) { return -2 * this._hit(v, id, slot, p); },
+    /** 日勤希望の日には代休を入れない（努力目標） */
+    costCompOff(v, id, date, p) { return v.wishDay(id).has(date) ? (p.dayBonus === undefined ? 1.5 : Number(p.dayBonus)) * 2 : 0; },
   });
 
 

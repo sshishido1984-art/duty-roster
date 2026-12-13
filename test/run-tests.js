@@ -713,6 +713,40 @@ test('夜勤希望の日の休日日勤は、希望どおりとみなさない',
   }
 });
 
+test('日勤希望（日）: 休日はその日の休日日勤に入り、平日はその日に夜勤の入り・明け・代休を入れない', () => {
+  // 12/6(日) p0 は日勤希望、12/9(水) p1 は日勤希望（夜勤の入り12/9・明けになる12/8入りを避ける）
+  for (const seed of [75, 76, 77]) {
+    const input = baseInput({ wishDay: { p0: ['2026-12-06'], p1: ['2026-12-09'] } });
+    const r = S.generate(input, { seed });
+    assert.strictEqual(r.assignments['2026-12-06|holidayDay'], 'p0', 'seed ' + seed);
+    assert.notStrictEqual(r.assignments['2026-12-06|holidayNight'], 'p0');
+    assert.notStrictEqual(r.assignments['2026-12-09|weekdayNight'], 'p1', 'seed ' + seed);
+    assert.notStrictEqual(r.assignments['2026-12-08|weekdayNight'], 'p1', 'seed ' + seed);
+    assert.ok(!(r.compOff.p1 || []).some((c) => c.date === '2026-12-09'));
+  }
+});
+
+test('職員ごとの制限: 夜勤は月1回のみ・夜勤免除・休日日勤免除・当直なし', () => {
+  const staff = makeStaff(14, (i) => (
+    i === 0 ? { nightMax: 1 } :
+    i === 1 ? { types: { weekdayNight: false, holidayDay: true, holidayNight: false } } :
+    i === 2 ? { types: { weekdayNight: true, holidayDay: false, holidayNight: true } } :
+    i === 3 ? { types: { weekdayNight: false, holidayDay: false, holidayNight: false } } : {}));
+  const input = baseInput({ staff });
+  const r = S.generate(input, { seed: 85 });
+  const of = (id, re) => Object.entries(r.assignments).filter(([k, x]) => x === id && re.test(k)).length;
+  assert.ok(of('p0', /Night$/) <= 1, 'p0 夜勤 ' + of('p0', /Night$/));
+  assert.strictEqual(of('p1', /Night$/), 0);
+  assert.strictEqual(of('p2', /holidayDay$/), 0);
+  assert.strictEqual(of('p3', /./), 0);
+  // 手で入れると理由が出る
+  const a = Object.assign({}, r.assignments);
+  const nights = Object.keys(a).filter((k) => /Night$/.test(k) && a[k] !== 'p0').slice(0, 2);
+  for (const k of nights) a[k] = 'p0';
+  const v = S.validate(Object.assign({}, input, { assignments: a, compOff: r.compOff }));
+  assert.ok(JSON.stringify(v.issues).includes('月の夜勤の上限（1回）超過'));
+});
+
 console.log('雇用区分');
 test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に入らない・夜勤は月2回まで）', () => {
   const staff = makeStaff(10, (i) => ({ empType: i < 3 ? 'e2' : 'e1' }));
@@ -780,7 +814,7 @@ test('SHA-256 が標準の値と一致する（日本語を含む）', () => {
     const found = Acc.findReplies('お疲れさまです\n' + code + '\nよろしく');
     assert.strictEqual(found.length, 1);
     const r = await Acc.readReply(found[0]);
-    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20] });
+    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20], wishDay: [] });
     assert.ok(Acc.verifyReply(r, ph));
     assert.ok(!Acc.verifyReply(r, Acc.pinHash('s1', '0421')));
     r.core[4].ng.push(7);

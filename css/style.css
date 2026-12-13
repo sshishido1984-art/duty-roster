@@ -389,3 +389,9 @@ table.personal tr.group-head th small { font-weight: 400; color: var(--ink-2, #5
 .print-table tr.group-head th { background: #e8eef3; border-top: 2px solid #333; text-align: left; font-weight: 700; padding: 2px 4px; }
 .holiday-list .tag-custom, .hint .tag-custom { display: inline-block; font-size: .7rem; padding: 0 .35rem; border-radius: 4px; background: #e8eef3; color: #2b4a61; border: 1px solid #b8c9d6; }
 .holiday-list .tag-clinic { font-size: .7rem; color: #8a4b00; }
+/* 日勤希望 */
+.requests td.req.wishDay { background: #fff4dc; }
+.requests td.req.wishDay button, .mark-wishDay { color: #9a5b00; }
+.wc-day.wishDay, table.wish-all td.wishDay { background: #fff4dc; }
+/* 勤務の制限 */
+select.preset-on { background: #fff4dc; border-color: #e0a800; font-weight: 600; }

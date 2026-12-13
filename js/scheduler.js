@@ -3,7 +3,7 @@
  *
  * 用語:
  *  slot   … 「ある日のある勤務区分」1枠。key は 'YYYY-MM-DD|type'
- *  staff  … 職員 {id, name, tags:[], types:{weekdayNight,holidayDay,holidayNight}, maxPerMonth, active}
+ *  staff  … 職員 {id, name, tags:[], types:{weekdayNight,holidayDay,holidayNight}, maxPerMonth, nightMax（夜勤の月上限）, active}
  *  rule   … 条件（js/rules.js の種類 + パラメータ + 必須/努力目標 + 重み）
  *
  * 基本条件（常に必須・削除不可）: 在籍、担当する勤務区分、不可日、職員ごとの月上限
@@ -178,6 +178,7 @@
    *   year, month, staff, settings, rules, departments: [{id, name}]（部署マスタ。職員の dept はこの id）, empTypes: [{id, name}]（雇用区分マスタ。職員の empType）,
    *   unavailable: {staffId: ['YYYY-MM-DD', ...]}, wishes: {staffId: [...]},
    *   wishNight: {staffId: [...]}  … 夜勤希望（その日に夜勤＝日をまたぐ勤務に入りたい）,
+   *   wishDay: {staffId: [...]}  … 日勤希望（休日はその日の休日日勤に入りたい。平日は夜勤の入り・明け・代休にしない）,
    *   assignments: {slotKey: staffId}, locks: {slotKey: true},
    *   leave: {staffId: ['YYYY-MM-DD', ...]}  … 「休」（年休など出勤しない日）。前月・翌月分を含めてよい
    *   compOff: {staffId: [{date, auto}]}     … 代休。auto=true は自動で入れたもの（再計算で入れ直す）。前月・翌月分は固定扱い
@@ -234,6 +235,7 @@
     const unavailable = new Map(staff.map((p) => [p.id, toSet(input.unavailable, p.id)]));
     const wishes = new Map(staff.map((p) => [p.id, toSet(input.wishes, p.id)]));
     const wishNight = new Map(staff.map((p) => [p.id, toSet(input.wishNight, p.id)]));
+    const wishDay = new Map(staff.map((p) => [p.id, toSet(input.wishDay, p.id)]));
     const prior = new Map(staff.map((p) => {
       const c = (input.priorCounts && input.priorCounts[p.id]) || {};
       const row = {};
@@ -275,7 +277,7 @@
       compOffAll.set(p.id, all); compOffFixed.set(p.id, fixed);
     }
     return {
-      input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, wishNight, prior, external, activeTypes,
+      input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, wishNight, wishDay, prior, external, activeTypes,
       first, last, rangeStart, rangeLen, rangeDays, leave, regular, compOffAll, compOffFixed, times,
       rules, compOffRules, hardChecks: rules.filter((r) => r.level === 'hard' && r.def.check), softChecks: rules.filter((r) => r.level === 'soft' && r.def.check),
     };
@@ -356,6 +358,7 @@
       wishes: (id) => ctx.wishes.get(id) || new Set(),
       /** 夜勤希望の日 */
       wishNight: (id) => ctx.wishNight.get(id) || new Set(),
+      wishDay: (id) => ctx.wishDay.get(id) || new Set(),
       assignedTo: (key) => (has && ignore.has(key) ? undefined : st.assign.get(key)),
       slotsOnDate: (date) => ctx.slotsByDate.get(date) || [],
       // --- 勤務カレンダー・代休 ---
@@ -464,6 +467,12 @@
       let total = 0;
       for (const a of st.byStaff.get(staffId)) if (!a.external && !ignore.has(a.key)) total++;
       if (total + 1 > Number(p.maxPerMonth)) add('月の上限回数（' + p.maxPerMonth + '回）超過');
+    }
+    // 夜勤（日をまたぐ勤務）の月の上限（職員ごと。例: 夜勤は月1回のみ）
+    if (t.overnight && p.nightMax !== null && p.nightMax !== undefined && p.nightMax !== '') {
+      let n = 0;
+      for (const a of st.byStaff.get(staffId)) if (!a.external && !ignore.has(a.key) && ctx.times[a.type] && ctx.times[a.type].overnight) n++;
+      if (n + 1 > Number(p.nightMax)) add(Number(p.nightMax) === 0 ? '夜勤免除' : '月の夜勤の上限（' + p.nightMax + '回）超過');
     }
     return out;
   }
