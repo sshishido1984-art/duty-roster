@@ -19,7 +19,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 6, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
+    return { version: 7, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
   }
   function defaultAuth() { return { enabled: false, adminSalt: '', adminHash: '' };
   }
@@ -70,7 +70,7 @@
     st.rules = Array.isArray(obj.rules) ? obj.rules : S.defaultRules(st.settings);
     // 版3: 休日勤務の代休（土曜夜勤 → 代休2日など）を初期の条件に追加した
     if (Array.isArray(obj.rules) && (obj.version || 1) < 3 && !st.rules.some((r) => r.type === 'holidayCompOff')) {
-      st.rules.push(R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30 } }));
+      st.rules.push(R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30, before: 6 } }));
     }
     // 版4: 土曜の扱い・施設の休日を、基本設定から「休日・診療日」の条件へ移した
     if (Array.isArray(obj.rules) && (obj.version || 1) < 4 && !st.rules.some((r) => r.type === 'clinicCalendar')) {
@@ -99,8 +99,13 @@
         if (regularIds.has(p.empType) || !p.empType || !known.has(p.empType)) p.workDows = [...new Set([...p.workDows, 6, 0, 7])].sort();
       }
     }
+    // 版7: 連続勤務の代休は、休日勤務の代休の日数を超えて追加しない（既定）。そのため休日勤務の代休を
+    //      勤務の6日前から取れるようにする（月〜金の勤務のあと土曜夜勤をすると7日連続になるため）
+    if (Array.isArray(obj.rules) && (obj.version || 1) < 7) {
+      for (const r of st.rules) if (r.type === 'holidayCompOff' && r.params && !(Number(r.params.before) > 0)) r.params.before = 6;
+    }
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
-    st.version = 6;
+    st.version = 7;
     return st;
   }
 

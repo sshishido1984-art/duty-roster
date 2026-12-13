@@ -533,12 +533,14 @@
     params: [
       { key: 'maxDays', label: '連続勤務の上限（日）', type: 'int', min: 1, max: 13, default: 6, help: '6 = 7日連続にはしない' },
       { key: 'autoCompOff', label: '上限を超えるときは代休を自動で入れる', type: 'bool', default: true, help: 'オフにすると、上限を超える夜勤・休日日勤そのものを入れません' },
+      { key: 'extraCompOff', label: '休日勤務の代休だけで解消できないときは、代休を追加する', type: 'bool', default: false, showIf: (p) => !!p.autoCompOff,
+        help: 'オフ（既定）: 代休は「休日勤務の代休」などで発生した日数だけにし、その代休を区間の中に動かして解消します。解消できない区間はチェック結果に出ます。代休の条件がないときは、この設定に関係なく代休を入れます' },
       { key: 'countTypes', label: '勤務日として数える勤務', type: 'types' },
       { key: 'countPostNight', label: '夜勤明けの日も勤務日として数える', type: 'bool', default: true, help: '明けの日は朝まで勤務するため休日にはなりません。休日の確保を目的とする場合はオンのままにしてください' },
       STAFF_PARAM,
     ],
     summary: (p, h) => describeStaff(p.staff, h) + 'は、' + (p.maxDays + 1) + '日以上連続して勤務しない' +
-      (p.autoCompOff ? '（超えるときは代休を自動で入れる）' : '（超える夜勤・休日日勤は入れない）') +
+      (p.autoCompOff ? (p.extraCompOff ? '（超えるときは代休を追加してでも解消する）' : '（超えるときは、休日勤務などの代休を区間の中に入れて解消する）') : '（超える夜勤・休日日勤は入れない）') +
       (p.countPostNight ? '。夜勤明けも勤務日に数える' : '。夜勤明けは勤務日に数えない'),
     _need(runs, max) { let n = 0; for (const r of runs) if (r.len > max) n += Math.floor(r.len / (max + 1)); return n; },
     _over(v, id, p, extraSlot) { return v.workRuns(id, p, extraSlot).filter((r) => r.len > p.maxDays && v.inMonth(r)); },

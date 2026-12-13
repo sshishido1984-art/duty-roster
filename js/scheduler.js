@@ -72,7 +72,7 @@
       R.createRule('spread', { weight: 1.5 }),
       R.createRule('wishes', { weight: 6 }),
       R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true, countPostNight: true } }),
-      R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30 } }),
+      R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30, before: 6 } }),
     ];
   }
 
@@ -675,15 +675,45 @@
       }
     }
 
-    // 2) 連続勤務の上限を超える区間を解消する代休
+    // 2) 連続勤務の上限を超える区間を解消する。
+    //    休日勤務などの代休の条件があるときは、まず入れた代休を区間の中へ動かす（代休の日数は増やさない）。
+    //    それでも解消できないとき、代休を追加するのは条件で「代休を追加する」をオンにしたときだけ
     for (const r of demandRules) {
+      const allowExtra = !creditRules.length || !!r.params.extraCompOff;
       for (const p of ctx.staff) {
         if (!p.active) continue;
         const skipped = new Set();
+        const set = st.compOff.get(p.id), fixed = ctx.compOffFixed.get(p.id);
+        const excessOf = (list) => list.reduce((a, x) => a + (x.len - x.max), 0);
+        const unmetN = () => R.unmetCompOffCredits(creditsOf(ctx, makeView(ctx, st, null), p.id), [...set]).length;
         for (let guard = 0; guard < 40; guard++) {
           const runs = r.def.compOffDemand(makeView(ctx, st, null), p.id, r.params).filter((x) => !skipped.has(x.start + ':' + x.end));
           if (!runs.length) break;
           const run = runs[0];
+          if (creditRules.length) {
+            const baseUnmet = unmetN();
+            const baseEx = excessOf(r.def.compOffDemand(makeView(ctx, st, null), p.id, r.params));
+            let mv = null;
+            for (const c of [...set]) {
+              if (fixed.has(c) || c < ctx.first || c > ctx.last || (c >= run.start && c <= run.end)) continue;
+              for (let dn = Math.max(run.start, ctx.first); dn <= Math.min(run.end, ctx.last); dn++) {
+                if (!compOffBasicOk(ctx, st, p.id, dn)) continue;
+                set.delete(c); set.add(dn);
+                const ok = !compOffViolations(ctx, st, p.id, dn, hard).length && unmetN() <= baseUnmet;
+                let key = null;
+                if (ok) {
+                  const v = makeView(ctx, st, null);
+                  const after = r.def.compOffDemand(v, p.id, r.params);
+                  const ex = excessOf(after);
+                  if (ex < baseEx) key = after.length * 1000 + ex * 50 + softCost(v, p.id, dn) + v.compOffOn(fromDayNum(dn)).length * 0.5;
+                }
+                set.delete(dn); set.add(c);
+                if (key !== null && (!mv || key < mv.key)) mv = { from: c, to: dn, key };
+              }
+            }
+            if (mv) { set.delete(mv.from); set.add(mv.to); continue; }
+          }
+          if (!allowExtra) { skipped.add(run.start + ':' + run.end); continue; } // 区間はチェック結果に出る
           let best = null;
           for (let dn = Math.max(run.start, ctx.first); dn <= Math.min(run.end, ctx.last); dn++) {
             if (!compOffBasicOk(ctx, st, p.id, dn)) continue;

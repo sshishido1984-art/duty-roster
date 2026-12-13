@@ -450,7 +450,8 @@ const HOLIDAY_CASES = {
   '2026-12-09|weekdayNight': 'p4', // 水曜夜勤 → 0日
 };
 test('土曜夜勤は代休2日・日曜日勤1日・金曜夜勤1日・日曜夜勤1日・平日夜勤0日', () => {
-  const rules = withRules([]).filter((r) => r.type !== 'consecutiveWork');
+  const rules = withRules([]).filter((r) => r.type !== 'consecutiveWork')
+    .map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { before: 0 }) }) : r)); // 勤務の後にだけ取る
   const r = S.recomputeCompOffs(baseInput({ rules, assignments: HOLIDAY_CASES }));
   assert.deepStrictEqual(compOffCount(r), { p0: 2, p1: 1, p2: 1, p3: 1 });
   assert.deepStrictEqual(r.compOffNotes, []);
@@ -484,12 +485,14 @@ test('休日勤務の代休が入っていなければ、チェック結果に�
 test('月末の土曜夜勤で今月に置けない分は、翌月の作成時に翌月の日へ入る', () => {
   // 12/26(土)夜勤。12/28〜31 を「休」にして今月内に代休を置けなくする
   const leave = { p0: ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31'] };
-  const dec = S.recomputeCompOffs(baseInput({ leave, assignments: { '2026-12-26|holidayNight': 'p0' } }));
-  // （12/21 の代休は連続勤務の上限の分。土曜夜勤の分は今月内には入らない）
+  // 代休を勤務の後にだけ取る設定（before 0）で確かめる
+  const after0 = withRules([]).map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { before: 0 }) }) : r));
+  const dec = S.recomputeCompOffs(baseInput({ leave, rules: after0, assignments: { '2026-12-26|holidayNight': 'p0' } }));
+  // 土曜夜勤の分は今月内には入らない
   assert.ok(!(dec.compOff.p0 || []).some((c) => c.date > '2026-12-26'));
   assert.strictEqual(dec.compOffNotes.length, 2);
   assert.ok(dec.compOffNotes.every((n) => n.crossMonth));
-  const vDec = S.validate(baseInput({ leave, assignments: { '2026-12-26|holidayNight': 'p0' } }));
+  const vDec = S.validate(baseInput({ leave, rules: after0, assignments: { '2026-12-26|holidayNight': 'p0' }, compOff: dec.compOff }));
   assert.ok(!vDec.issues.some((i) => i.level === 'error' && i.message.includes('代休')), '翌月に回る分は必須の違反にしない');
   const jan = S.generate({ year: 2027, month: 1, staff: makeStaff(10), settings: { cumulativeScope: 'none' }, leave,
     external: [{ date: '2026-12-26', type: 'holidayNight', staffId: 'p0' }] }, { seed: 3 });
@@ -529,15 +532,54 @@ test('汎用設定: 勤務1回ごと（土曜夜勤 → 1日）・1回につき2
   const b = S.recomputeCompOffs(baseInput({ rules: mk({ unit: 'perShift', amount: 2 }), assignments: asg }));
   assert.deepStrictEqual(compOffCount(b), { p0: 2, p1: 2 });
 });
+test('代休は休日勤務で発生した日数だけ。連続勤務は、その代休を動かして解消する（追加しない）', () => {
+  // 月〜金の通常勤務のあと土曜夜勤（12/19）→ 12/14〜20 が7日連続。代休は土・日の2日分だけ
+  const asg = { '2026-12-19|holidayNight': 'p0' };
+  const r = S.recomputeCompOffs(baseInput({ assignments: asg }));
+  assert.strictEqual((r.compOff.p0 || []).length, 2, JSON.stringify(r.compOff.p0));
+  assert.ok(r.compOff.p0.some((c) => c.date >= '2026-12-14' && c.date <= '2026-12-18'), '勤務の前の平日に1日入って7日連続を解消: ' + JSON.stringify(r.compOff.p0));
+  const v = S.validate(baseInput({ assignments: asg, compOff: r.compOff }));
+  assert.ok(!v.issues.some((i) => i.level === 'error' && /連続勤務/.test(i.message)), JSON.stringify(v.issues.filter((i) => i.level === 'error')));
+  // 自動作成でも、どの職員も代休が休日勤務の分を超えない
+  const input = baseInput({});
+  const g = S.generate(input, { seed: 21 });
+  const cal = S.effectiveSettings(input.settings, S.defaultRules({}));
+  const days = new Map(S.buildDays(2026, 12, cal).map((d) => [d.date, d]));
+  for (const p of input.staff) {
+    let credits = 0;
+    for (const [k, id] of Object.entries(g.assignments)) {
+      if (id !== p.id) continue;
+      const [date, type] = k.split('|');
+      if (type === 'holidayDay') { credits++; continue; }
+      if (days.get(date).isHoliday) credits++;
+      const nx = new Date(date + 'T00:00:00Z'); nx.setUTCDate(nx.getUTCDate() + 1);
+      const nd = days.get(nx.toISOString().slice(0, 10));
+      if (nd ? nd.isHoliday : true) credits++; // 翌月1日（金）は… 12/31夜勤の明け 1/1 は元日
+    }
+    assert.ok((g.compOff[p.id] || []).length <= credits, p.id + ' 代休' + (g.compOff[p.id] || []).length + ' > 発生' + credits);
+  }
+});
+test('連続勤務の条件で「代休を追加する」をオンにすると、足りない分を追加する', () => {
+  const rules = withRules([]).map((r) => {
+    if (r.type === 'holidayCompOff') return Object.assign(r, { params: Object.assign({}, r.params, { before: 0 }) });
+    if (r.type === 'consecutiveWork') return Object.assign(r, { params: Object.assign({}, r.params, { extraCompOff: true }) });
+    return r;
+  });
+  const asg = { '2026-12-19|holidayNight': 'p0' };
+  const off = S.recomputeCompOffs(baseInput({ rules: rules.map((r) => (r.type === 'consecutiveWork' ? Object.assign({}, r, { params: Object.assign({}, r.params, { extraCompOff: false }) }) : r)), assignments: asg }));
+  assert.strictEqual(off.compOff.p0.length, 2, '追加しない: ' + JSON.stringify(off.compOff.p0));
+  const on = S.recomputeCompOffs(baseInput({ rules, assignments: asg }));
+  assert.strictEqual(on.compOff.p0.length, 3, '追加する: ' + JSON.stringify(on.compOff.p0));
+});
 test('汎用設定: 期限「同じ月のうち」・勤務の前にも取れる', () => {
   const mk = (extra) => withRules([]).filter((r) => r.type !== 'consecutiveWork')
     .map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, extra) }) : r));
   const asg = { '2026-12-26|holidayNight': 'p0' };
-  const a = S.recomputeCompOffs(baseInput({ rules: mk({ deadline: 'month' }), assignments: asg }));
+  const a = S.recomputeCompOffs(baseInput({ rules: mk({ deadline: 'month', before: 0 }), assignments: asg }));
   assert.ok(a.compOff.p0.every((c) => c.date > '2026-12-27' && c.date <= '2026-12-31'), JSON.stringify(a.compOff));
   // 12/28〜31 を休みにすると今月内に置けず、期限が今月なので翌月には回らない（違反として残る）
   const leave = { p0: ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31'] };
-  const b = S.recomputeCompOffs(baseInput({ leave, rules: mk({ deadline: 'month' }), assignments: asg }));
+  const b = S.recomputeCompOffs(baseInput({ leave, rules: mk({ deadline: 'month', before: 0 }), assignments: asg }));
   assert.ok(b.compOffNotes.length === 2 && b.compOffNotes.every((n) => !n.crossMonth), JSON.stringify(b.compOffNotes));
   // 勤務の7日前から取ってよいなら、12/21〜25 にも置ける
   const c = S.recomputeCompOffs(baseInput({ leave, rules: mk({ deadline: 'month', before: 7 }), assignments: asg }));
