@@ -499,7 +499,7 @@
   register({
     id: 'wishes',
     name: '希望日を優先',
-    description: '「不可日・休み・希望」で ○（希望日: どの勤務でもよい）や 夜（夜勤希望: その日の夜勤に入りたい）を付けた日に、できるだけ割り当てます。夜勤希望の日は、夜勤（日をまたぐ勤務）に入ったときだけ希望どおりとみなします。',
+    description: '「不可日・年休・希望」で ○（希望日: どの勤務でもよい）や 夜（夜勤希望: その日の夜勤に入りたい）を付けた日に、できるだけ割り当てます。夜勤希望の日は、夜勤（日をまたぐ勤務）に入ったときだけ希望どおりとみなします。',
     example: '',
     levels: ['soft'], defaultLevel: 'soft', defaultWeight: 6,
     params: [
@@ -713,17 +713,17 @@
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
     params: [
       { key: 'max', label: '上限人数', type: 'int', min: 1, max: 20, default: 1 },
-      { key: 'includeLeave', label: '「休」（年休など）の人も人数に含める', type: 'bool', default: true },
+      { key: 'includeLeave', label: '年休の人も人数に含める', type: 'bool', default: true },
       { key: 'staff', label: '数える職員', type: 'staff' },
       { key: 'dayFilter', label: '対象の日', type: 'days' },
     ],
-    summary: (p, h) => (describeDays(p.dayFilter) ? describeDays(p.dayFilter) + 'は、' : '') + describeStaff(p.staff, h) + 'のうち同じ日に代休' + (p.includeLeave ? '・休み' : '') + 'の人は' + p.max + '人まで',
+    summary: (p, h) => (describeDays(p.dayFilter) ? describeDays(p.dayFilter) + 'は、' : '') + describeStaff(p.staff, h) + 'のうち同じ日に代休' + (p.includeLeave ? '・年休' : '') + 'の人は' + p.max + '人まで',
     checkCompOff(v, id, date, p) {
       if (!matchStaff(p.staff, v.staff(id)) || !matchDay(p.dayFilter, v.dayInfo(date))) return [];
       const others = new Set(v.compOffOn(date).concat(p.includeLeave ? v.leaveOn(date) : []));
       others.delete(id);
       const n = [...others].filter((o) => v.staff(o) && matchStaff(p.staff, v.staff(o))).length + 1;
-      return n > p.max ? ['この日の代休・休みが' + p.max + '人を超える'] : [];
+      return n > p.max ? ['この日の代休・年休が' + p.max + '人を超える'] : [];
     },
   });
 
@@ -782,7 +782,7 @@
   register({
     id: 'dayStaffMin',
     name: '日勤の必要人数',
-    description: '部門（タグ）ごとに、日中に勤務している人の最低人数を決めます。夜勤の入り・明け、代休、休みで日勤が足りなくなる日を避けます。夜勤の割当と代休の振り分けの両方で守ります。',
+    description: '部門（タグ）ごとに、日中に勤務している人の最低人数を決めます。夜勤の入り・明け、代休、年休で日勤が足りなくなる日を避けます。夜勤の割当と代休の振り分けの両方で守ります。',
     example: '病理は平日の日勤に2人以上／生化学は平日3人以上・土曜は1人以上',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 8,
     params: [

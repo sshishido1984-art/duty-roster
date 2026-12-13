@@ -572,7 +572,7 @@
       nightIn: { mark: '入', name: '夜勤入り', time: night.start + '〜' },
       ake: { mark: '明', name: '夜勤明け', time: '〜' + night.end },
       compOff: { mark: '代', name: '代休', time: '' },
-      leave: { mark: '休', name: '休み（年休など）', time: '' },
+      leave: { mark: '年', name: '年休', time: '' },
       off: { mark: '', name: '出勤しない日', time: '' },
     };
   }
@@ -591,10 +591,10 @@
       ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => '<span class="lg"><b class="code c-' + k + '">' + C[k].mark + '</b>' + esc(C[k].name) + (C[k].time ? ' <small>' + esc(C[k].time) + '</small>' : '') + '</span>').join('') +
       '</div><span class="spacer"></span><button type="button" class="btn" data-action="export-personal-csv">CSV出力</button><button type="button" class="btn" data-action="print-personal">印刷</button></section>' +
       '<p class="hint">夜勤は「入」の日の' + esc(C.nightIn.time) + 'から、「明」の日の' + esc(C.ake.time.replace('〜', '')) + 'までで、<b>夜勤1回＝入りと明けの2日の勤務</b>として出勤日数に数えます。休日の欄の「日」は休日日勤です。' +
-      '職員は部署ごと（「部署」タブの並び順。部署未設定の人は最後）に並べています。表の下に、その日に日勤（休日日勤を含む）で出勤している人数を、全体と部署ごとに示します（夜勤の入り・明け・代休・休みの人は数えません）。部署ごとの最低人数（「部署」タブ）を設定すると「必要」の数が付き、下回る日が赤くなります。</p>' +
+      '職員は部署ごと（「部署」タブの並び順。部署未設定の人は最後）に並べています。表の下に、その日に日勤（休日日勤を含む）で出勤している人数を、全体と部署ごとに示します（夜勤の入り・明け・代休・年休の人は数えません）。部署ごとの最低人数（「部署」タブ）を設定すると「必要」の数が付き、下回る日が赤くなります。</p>' +
       '<div class="table-wrap"><table class="personal"><thead><tr><th class="sticky">職員</th>' +
       ps.days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>出勤<br>日数</th><th>夜勤<br><small>回</small></th><th>休日<br>日勤</th><th>代休</th><th>休</th></tr></thead><tbody>';
+      '<th>出勤<br>日数</th><th>夜勤<br><small>回</small></th><th>休日<br>日勤</th><th>代休</th><th>年休</th></tr></thead><tbody>';
     const dayCount = ps.days.map(() => 0);
     const groups = groupByDept(people, (r) => r.staffId);
     for (const g of groups) {
@@ -682,7 +682,7 @@
   function personalRows() {
     const ps = personalData();
     const C = codeDefs();
-    const head = ['職員'].concat(ps.days.map((d) => Number(d.date.slice(8)) + '(' + d.dowLabel + ')'), ['出勤日数', '夜勤', '休日日勤', '代休', '休']);
+    const head = ['職員'].concat(ps.days.map((d) => Number(d.date.slice(8)) + '(' + d.dowLabel + ')'), ['出勤日数', '夜勤', '休日日勤', '代休', '年休']);
     const rows = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; }).map((r) => ({
       staffId: r.staffId,
       name: staffName(r.staffId),
@@ -725,7 +725,7 @@
   // ---------------- 不可日・希望日・休・代休 ----------------
   const MARKS = {
     ng: { label: '×', name: '不可日', desc: '夜勤・休日日勤に入れない（平日の日勤はする）' },
-    leave: { label: '休', name: '休み', desc: '年休など。出勤せず、夜勤・休日日勤にも入れない' },
+    leave: { label: '年', name: '年休', desc: '出勤せず、夜勤・休日日勤にも入れない' },
     wish: { label: '○', name: '希望日', desc: 'どの勤務でもよいので、できるだけ夜勤・休日日勤に入れる' },
     wishNight: { label: '夜', name: '夜勤希望', desc: 'その日の夜勤（入り）にできるだけ入れる' },
     off: { label: '代', name: '代休（手動）', desc: '手で決めた代休。自動作成でも動かさない' },
@@ -761,7 +761,7 @@
       '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>×</th><th>休</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
       const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
@@ -813,7 +813,7 @@
   const GROUPS = [
     { id: 'calendar', title: '休日・診療日', hint: 'どの日を休日（休日日勤・休日夜勤の枠を作り、通常の出勤日にしない日）にするかを決めます。土曜が診療日、第2・第4土曜だけ休み、年末年始、祝日に診療する日などはここで設定します。' },
     { id: 'duty', title: '夜勤・休日日勤の条件', hint: '誰をどの枠に入れるかの条件です。' },
-    { id: 'staffing', title: '日勤の必要人数（部門ごと）', hint: '部門は職員のタグで表します（「職員」タブでタグに部門名を入れてください）。部門ごと・曜日ごとに条件を分けて何個でも設定できます。夜勤の入り・明けと代休はこの人数を下回らないように入れます。休みの入力で下回る日はチェック結果に出ます。' },
+    { id: 'staffing', title: '日勤の必要人数（部門ごと）', hint: '部門は職員のタグで表します（「職員」タブでタグに部門名を入れてください）。部門ごと・曜日ごとに条件を分けて何個でも設定できます。夜勤の入り・明けと代休はこの人数を下回らないように入れます。年休の入力で下回る日はチェック結果に出ます。' },
     { id: 'compOff', title: '代休の条件', hint: '代休が発生する条件（休日勤務・連続勤務の上限）と、代休を入れる日の条件です。代休は「必須」の条件をすべて満たす日から選び、「努力目標」はなるべく満たします。' },
   ];
 
@@ -1158,8 +1158,8 @@
 
     const units = unitRules();
     html += '<section class="card wide"><h2>部署ごとの日勤の最低人数</h2>' +
-      '<p class="hint">「含める部署」を複数選ぶと、その部署の人数を<b>合わせて1つの部署として</b>数えます（例: 生化学＋血液で4人以上）。人数は、その日に日勤で出勤している人（夜勤の入り・明け・代休・休みの人を除く）です。' +
-      '夜勤・代休はこの人数を下回らないように自動で入れ、休みの入力などで下回る日はチェック結果と「個人別勤務表」に出ます。曜日の指定などの詳しい設定は「詳細」から行えます。</p>';
+      '<p class="hint">「含める部署」を複数選ぶと、その部署の人数を<b>合わせて1つの部署として</b>数えます（例: 生化学＋血液で4人以上）。人数は、その日に日勤で出勤している人（夜勤の入り・明け・代休・年休の人を除く）です。' +
+      '夜勤・代休はこの人数を下回らないように自動で入れ、年休の入力などで下回る日はチェック結果と「個人別勤務表」に出ます。曜日の指定などの詳しい設定は「詳細」から行えます。</p>';
     if (!depts.length) html += '<p class="hint">先に部署を登録してください。</p>';
     else {
       html += '<div><button type="button" class="btn primary" data-action="unit-add">＋ 最低人数を追加</button> ' +
@@ -1363,7 +1363,7 @@
     const avail = days.map(() => 0);
     let html = '<div class="table-wrap"><table class="wish-all"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '" title="' + esc(d.name || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + DOW[d.dow] + '</small></th>').join('') +
-      '<th>×</th><th>休</th><th>○</th><th>夜</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>○</th><th>夜</th></tr></thead><tbody>';
     for (const p of people) {
       const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0 };
       html += '<tr' + (p.id === myId ? ' class="mine"' : '') + '><th class="sticky">' + esc(p.name) + '</th>' + days.map((d, i) => {
@@ -1523,7 +1523,7 @@
     html += '</section>';
 
     html += '<section class="card wide"><h2>職員から届いた希望の取り込み</h2>' +
-      '<p class="hint">職員から届いた返送コード（DRW1. で始まる文字列）を貼り付けてください。メールの本文ごと、複数人分をまとめて貼っても読み取れます。その職員のその月の × 休 ○ 夜 を、届いた内容で置き換えます（手で入れた代休は、同じ日に印があれば外れます）。</p>' +
+      '<p class="hint">職員から届いた返送コード（DRW1. で始まる文字列）を貼り付けてください。メールの本文ごと、複数人分をまとめて貼っても読み取れます。その職員のその月の × 年 ○ 夜 を、届いた内容で置き換えます（手で入れた代休は、同じ日に印があれば外れます）。</p>' +
       '<textarea id="reply-input" class="code-box" rows="4" placeholder="DRW1.z…"></textarea>' +
       '<div class="btn-row"><button type="button" class="btn primary small" data-action="import-replies">取り込む</button></div>' +
       (ui.importLog ? '<div class="import-log">' + ui.importLog + '</div>' : '') + '</section>';
@@ -1578,7 +1578,7 @@
       apply.push(r);
       log.push('<li>' + label + ': ' + MY_MARKS.map((f) => MARKS[f].label + (r.marks[f] || []).length).join(' ') + '</li>');
     }
-    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 休 ○ 夜 は、届いた内容で置き換わります。よろしいですか？')) return;
+    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 年 ○ 夜 は、届いた内容で置き換わります。よろしいですか？')) return;
     const keep = { y: ui.y, m: ui.m };
     for (const r of apply) {
       const [y, m] = r.ym.split('-').map(Number);
@@ -1592,7 +1592,7 @@
     }
     ui.y = keep.y; ui.m = keep.m;
     save();
-    ui.importLog = '<ul>' + log.join('') + '</ul>' + (apply.length ? '<p>' + apply.length + '件を取り込みました。「不可日・休み・希望」タブで確認できます。</p>' : '');
+    ui.importLog = '<ul>' + log.join('') + '</ul>' + (apply.length ? '<p>' + apply.length + '件を取り込みました。「不可日・年休・希望」タブで確認できます。</p>' : '');
     render();
   }
 

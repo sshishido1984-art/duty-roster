@@ -430,7 +430,7 @@
     if (!p.active) add('休止中の職員');
     if (!p.types || !p.types[slot.type]) add('この勤務区分の対象外');
     if (ctx.unavailable.get(staffId).has(slot.date)) add('不可日');
-    if (ctx.leave.get(staffId).has(slot.date)) add('休み（年休など）');
+    if (ctx.leave.get(staffId).has(slot.date)) add('年休');
     if ((st.compOff.get(staffId) || new Set()).has(slot.dayNum)) add('代休日');
     // 出勤曜日（職員設定）: 勤務の始まる日が出勤日でなければ入れない。祝日・施設の休日は「祝」(7) で判定
     if (Array.isArray(p.workDows)) {
