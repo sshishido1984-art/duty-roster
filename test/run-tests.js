@@ -43,7 +43,7 @@ function makeStaff(n, opts) {
   }, opts && opts(i)));
 }
 function baseInput(extra) {
-  return Object.assign({ year: 2026, month: 12, staff: makeStaff(12), settings: { cumulativeScope: 'none' } }, extra);
+  return Object.assign({ year: 2026, month: 12, staff: makeStaff(12), settings: { cumulativeScope: 'none', compOffMode: 'auto' } }, extra);
 }
 function withRules(extraRules, base) {
   return S.defaultRules({}).concat(extraRules.map(([type, o]) => R.createRule(type, o)));
@@ -134,7 +134,7 @@ test('不可日・対象外区分・月上限が守られる', () => {
 });
 
 test('勤務間隔（前後2日空ける）が守られる', () => {
-  const input = baseInput({ settings: { cumulativeScope: 'none', restDays: 2 } });
+  const input = baseInput({ settings: { cumulativeScope: 'none', compOffMode: 'auto', restDays: 2 } });
   const r = S.generate(input, { seed: 4 });
   assert.strictEqual(r.unfilled.length, 0);
   const byStaff = {};
@@ -244,7 +244,7 @@ function compOffInput(extraRules, extra) {
   const staff = makeStaff(4);
   const rules = S.defaultRules({}).map((r) => (r.type === 'consecutiveWork' ? Object.assign(r, { params: Object.assign({}, r.params, { countPostNight: true }) }) : r))
     .concat((extraRules || []).map(([t, o]) => R.createRule(t, o)));
-  return baseInput(Object.assign({ staff, rules, settings: { cumulativeScope: 'none', enabledTypes: { weekdayNight: false, holidayDay: false, holidayNight: true } } }, extra));
+  return baseInput(Object.assign({ staff, rules, settings: { cumulativeScope: 'none', compOffMode: 'auto', enabledTypes: { weekdayNight: false, holidayDay: false, holidayNight: true } } }, extra));
 }
 function maxRun(input, r, id) {
   // validate の finalIssues で連続勤務違反がないことを見る代わりに、日ごとに勤務を再計算
@@ -300,7 +300,7 @@ test('代休で解消しない設定なら、連続勤務になる日直その�
   // 休日勤務の代休も外して、連続勤務の条件だけで判定する
   const rules = S.defaultRules({}).filter((r) => r.type !== 'holidayCompOff')
     .map((r) => (r.type === 'consecutiveWork' ? Object.assign(r, { params: Object.assign({}, r.params, { autoCompOff: false }) }) : r));
-  const input = baseInput({ staff, rules, settings: { cumulativeScope: 'none', enabledTypes: { weekdayNight: false, holidayDay: true, holidayNight: false } } });
+  const input = baseInput({ staff, rules, settings: { cumulativeScope: 'none', compOffMode: 'auto', enabledTypes: { weekdayNight: false, holidayDay: true, holidayNight: false } } });
   const r = S.generate(input, { seed: 25 });
   assert.deepStrictEqual(r.compOff, {});
   assert.deepStrictEqual(maxRun(input, r), []);
@@ -383,7 +383,7 @@ test('個人別勤務表: 夜勤入り・明け・日勤・休日日勤・代休
   assert.strictEqual(at('p1', 6), 'off');          // 日: 休み
   assert.strictEqual(at('p1', 8), 'compOff');      // 火: 代休
   assert.strictEqual(at('p2', 3), 'leave');        // 木: 休
-  const s2 = S.personalSchedule(Object.assign({}, input, { settings: { cumulativeScope: 'none', nightStartDayWork: true } }));
+  const s2 = S.personalSchedule(Object.assign({}, input, { settings: { cumulativeScope: 'none', compOffMode: 'auto', nightStartDayWork: true } }));
   assert.strictEqual(s2.rows[0].cells[0].codes.join(','), 'day,nightIn');
 });
 test('代休は夜勤明けの日には入らない', () => {
@@ -495,7 +495,7 @@ test('月末の土曜夜勤で今月に置けない分は、翌月の作成時�
   assert.ok(dec.compOffNotes.every((n) => n.crossMonth));
   const vDec = S.validate(baseInput({ leave, rules: after0, assignments: { '2026-12-26|holidayNight': 'p0' }, compOff: dec.compOff }));
   assert.ok(!vDec.issues.some((i) => i.level === 'error' && i.message.includes('代休')), '翌月に回る分は必須の違反にしない');
-  const jan = S.generate({ year: 2027, month: 1, staff: makeStaff(10), settings: { cumulativeScope: 'none' }, leave,
+  const jan = S.generate({ year: 2027, month: 1, staff: makeStaff(10), settings: { cumulativeScope: 'none', compOffMode: 'auto' }, leave,
     external: [{ date: '2026-12-26', type: 'holidayNight', staffId: 'p0' }] }, { seed: 3 });
   const p0 = (jan.compOff.p0 || []).map((c) => c.date);
   const forDec = p0.filter((d) => d <= '2027-01-25');
@@ -747,6 +747,36 @@ test('職員ごとの制限: 夜勤は月1回のみ・夜勤免除・休日日�
   assert.ok(JSON.stringify(v.issues).includes('月の夜勤の上限（1回）超過'));
 });
 
+console.log('代休の希望制');
+test('希望制: 代休は自動で入らず、職員の希望日（代）だけ。未定の分は注意として出る', () => {
+  const settings = { cumulativeScope: 'none', compOffMode: 'wish' };
+  const asg = { '2026-12-19|holidayNight': 'p0' }; // 土曜夜勤 → 代休2日
+  const none = S.recomputeCompOffs(baseInput({ settings, assignments: asg }));
+  assert.deepStrictEqual(none.compOff, {});
+  const v0 = S.validate(baseInput({ settings, assignments: asg }));
+  const pend = v0.issues.filter((i) => /代休の日が、まだ決まっていません/.test(i.message));
+  assert.strictEqual(pend.length, 2);
+  assert.ok(pend.every((i) => i.level === 'soft'));
+  assert.ok(!v0.issues.some((i) => i.level === 'error' && /代休|連続勤務/.test(i.message)), '希望待ちの間は必須の違反にしない');
+  // 希望日を1日入れると、残りは1日
+  const compOff = { p0: [{ date: '2026-12-22', auto: false }] };
+  const one = S.recomputeCompOffs(baseInput({ settings, assignments: asg, compOff }));
+  assert.deepStrictEqual(one.compOff.p0.map((c) => c.date), ['2026-12-22']);
+  const v1 = S.validate(baseInput({ settings, assignments: asg, compOff }));
+  assert.strictEqual(v1.issues.filter((i) => /まだ決まっていません/.test(i.message)).length, 1);
+  // 自動作成でも代休は入らない
+  const g = S.generate(baseInput({ settings }), { seed: 31 });
+  assert.deepStrictEqual(g.compOff, {});
+});
+test('発生した日数より多く代休を入れると注意が出る', () => {
+  const settings = { cumulativeScope: 'none', compOffMode: 'wish' };
+  const asg = { '2026-12-04|weekdayNight': 'p0' }; // 金曜夜勤 → 代休1日
+  const compOff = { p0: [{ date: '2026-12-08', auto: false }, { date: '2026-12-10', auto: false }] };
+  const v = S.validate(baseInput({ settings, assignments: asg, compOff }));
+  const extra = v.issues.filter((i) => /発生した日数より1日多く/.test(i.message));
+  assert.strictEqual(extra.length, 1, JSON.stringify(v.issues.map((i) => i.message)));
+});
+
 console.log('雇用区分');
 test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に入らない・夜勤は月2回まで）', () => {
   const staff = makeStaff(10, (i) => ({ empType: i < 3 ? 'e2' : 'e1' }));
@@ -814,7 +844,7 @@ test('SHA-256 が標準の値と一致する（日本語を含む）', () => {
     const found = Acc.findReplies('お疲れさまです\n' + code + '\nよろしく');
     assert.strictEqual(found.length, 1);
     const r = await Acc.readReply(found[0]);
-    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20], wishDay: [] });
+    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20], wishDay: [], off: [] });
     assert.ok(Acc.verifyReply(r, ph));
     assert.ok(!Acc.verifyReply(r, Acc.pinHash('s1', '0421')));
     r.core[4].ng.push(7);

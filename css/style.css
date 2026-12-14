@@ -398,3 +398,7 @@ select.preset-on { background: #fff4dc; border-color: #e0a800; font-weight: 600;
 /* 職員への公開 */
 .publish-bar { margin: 0 0 .6rem; padding: .4rem .7rem; border-radius: 6px; background: #fff4dc; border: 1px solid #e8c97a; font-size: .9rem; }
 .publish-bar.on, .publish-bar.auto { background: #eaf7ee; border-color: #9fd3ae; }
+/* 代休希望（職員が選んだ代休） */
+.wc-day.off, table.wish-all td.off { background: #e3f3f0; }
+.wc-day.off .wc-mark, table.wish-all td.off span { color: #1f6f63; font-size: 1.3rem; }
+table.wish-all td.off span { font-size: inherit; }

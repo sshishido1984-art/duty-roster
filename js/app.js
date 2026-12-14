@@ -770,7 +770,7 @@
     wish: { label: '○', name: '希望日', desc: 'どの勤務でもよいので、できるだけ夜勤・休日日勤に入れる' },
     wishNight: { label: '夜', name: '夜勤希望', desc: 'その日の夜勤（入り）にできるだけ入れる' },
     wishDay: { label: '日', name: '日勤希望', desc: '休日はその日の休日日勤にできるだけ入れる。平日は夜勤の入り・明け・代休をできるだけ入れない' },
-    off: { label: '代', name: '代休（手動）', desc: '手で決めた代休。自動作成でも動かさない' },
+    off: { label: '代', name: '代休希望', desc: '代休を取りたい日（休日勤務などで発生した日数まで）。自動作成でも動かさない' },
   };
   const CYCLE = ['', 'ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
   const MARK_KEYS = ['ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
@@ -1290,6 +1290,11 @@
       }).join('') +
       '<p class="hint">累計を使うと、前の月に少なかった人へ多めに割り当てます（「条件」タブの「回数の均等化」に反映されます）。年度途中で加わった職員は累計が少ないため、多めに割り当てられる点に注意してください。</p></section>';
 
+    html += '<section class="card"><h2>代休の日の決め方</h2>' +
+      '<label class="check-inline"><input type="radio" name="compOffMode" data-setting="compOffMode" value="wish"' + (state.settings.compOffMode !== 'auto' ? ' checked' : '') + '> <b>職員の希望制</b>（職員が「代」で選んだ日だけを代休にする。自動では入れない）</label><br>' +
+      '<label class="check-inline"><input type="radio" name="compOffMode" data-setting="compOffMode" value="auto"' + (state.settings.compOffMode === 'auto' ? ' checked' : '') + '> 自動（「代」の希望日を優先し、残りは自動で入れる）</label>' +
+      '<p class="hint">希望制では、代休の日がまだ決まっていない分を「チェック結果」に注意として表示します（期限つき）。発生した日数より多く「代」を入れた場合も注意が出ます。連続勤務の上限を超える期間は、その中に代休の希望日を入れると解消します。</p></section>';
+
     html += '<section class="card"><h2>休日・診療日</h2>' +
       '<p class="hint">土曜を診療日にする、第2・第4土曜だけ休みにする、年末年始などの施設の休日、祝日に診療する日は、「条件」タブの「休日・診療日」で設定します。</p>' +
       '<button type="button" class="btn" data-action="goto-rules">条件タブを開く</button></section>';
@@ -1346,7 +1351,7 @@
   // 職員の端末: 管理者が作った「配布リンク」を開くと職員用の画面になり、希望を入れて「返送コード」を管理者に送る。
   const STAFF_TABS = ['requests', 'roster', 'personal'];
   const STAFF_ACTIONS = new Set(['req-mode', 'print-personal', 'export-personal-csv', 'my-req']);
-  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight', 'wishDay'];
+  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
   const MY_CYCLE = [''].concat(MY_MARKS);
   const FIELD_OF = { ng: 'unavailable', leave: 'leave', wish: 'wishes', wishNight: 'wishNight', wishDay: 'wishDay' };
 
@@ -1438,12 +1443,27 @@
     return S.buildDays(y, m, calSettings()).map((d) => ({ date: d.date, dow: d.dow, hol: d.isHoliday ? 1 : 0, name: d.national || d.custom || '' }));
   }
 
+  /** 希望制のとき、代休の日がまだ決まっていない分の一覧（チェック結果から） */
+  function pendingCompOffs() {
+    if (state.settings.compOffMode === 'auto' || !hasCompOffRule()) return {};
+    const out = {};
+    for (const i of S.validate(buildInput()).issues) {
+      if (i.staffId && /代休の日が、まだ決まっていません/.test(i.message)) (out[i.staffId] = out[i.staffId] || []).push(i.message.replace(/^.*?さん /, '').replace('の代休の日が、まだ決まっていません', '').replace(/。職員が.*）$/, '）'));
+    }
+    return out;
+  }
+  function compOffBalanceText(sid, list) {
+    if (state.settings && state.settings.compOffMode === 'auto') return '';
+    const l = list || pendingCompOffs()[sid] || [];
+    return l.length ? '<br><b class="bad-text">代休の日が未定の分: ' + l.length + '日</b>（' + l.map(esc).join('／') + '）' : '<br>この月の時点で、日が決まっていない代休はありません。';
+  }
+
   // --- 管理者の端末に職員がログインしたとき ---
   function renderMyRequests() {
     const md = monthData();
     const id = session.staffId;
     return '<section class="card wide"><h2>' + esc(staffName(id)) + ' さんの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
-      '<p class="hint">月は画面上の ‹ › で切り替えます。入れた印はすぐに保存され、管理者が勤務表を作るときに使われます。「代」は代休で、管理者が決めます。</p>' +
+      '<p class="hint">月は画面上の ‹ › で切り替えます。入れた印はすぐに保存され、管理者が勤務表を作るときに使われます。<b>代休は「代」で、取りたい日を自分で選びます</b>（休日勤務などで発生した日数まで）。' + compOffBalanceText(session.staffId) + '</p>' +
       wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true) + '</section>' +
       '<section class="card wide"><h2>みんなの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">勤務の調整・交渉のための一覧です（閲覧のみ）。あなたの行に色を付けています。</p>' +
@@ -1494,14 +1514,14 @@
     const mine = member.drafts[me.id] = member.drafts[me.id] || {};
     if (!mine[ym]) {
       const src = ((member.pkg.months[ym] || {}).marks || {})[me.id] || {};
-      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: (src.wish || []).slice(), wishNight: (src.wishNight || []).slice(), wishDay: (src.wishDay || []).slice(), changed: false };
+      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: (src.wish || []).slice(), wishNight: (src.wishNight || []).slice(), wishDay: (src.wishDay || []).slice(), off: (src.off || []).slice(), changed: false };
     }
     return mine[ym];
   }
   function draftMark(dr, mo, date) {
     const n = Number(date.slice(8));
     for (const k of MY_MARKS) if ((dr[k] || []).includes(n)) return k;
-    if (((mo.marks || {})[session.staffId] || {}).off) if (mo.marks[session.staffId].off.includes(n)) return 'autoOff';
+    if ((((mo.marks || {})[session.staffId] || {}).autoOff || []).includes(n)) return 'autoOff';
     return '';
   }
   function renderMember() {
@@ -1528,7 +1548,7 @@
         if (sid === me.id) return draftMark(dr, mo, date);
         const mk = (mo.marks || {})[sid] || {};
         for (const k of MY_MARKS) if ((mk[k] || []).includes(dn(date))) return k;
-        return (mk.off || []).includes(dn(date)) ? 'autoOff' : '';
+        return (mk.autoOff || []).includes(dn(date)) ? 'autoOff' : '';
       };
       html += '<section class="card wide"><h2>みんなの希望（' + y + '年' + m + '月）</h2>' +
         '<p class="hint">勤務の調整・交渉のための一覧です（閲覧のみ）。ほかの人の分は、リンクを受け取った時点の内容です（新しいリンクを受け取ると更新されます）。あなたの行は、この端末で入力中の内容です。</p>' +
@@ -1542,6 +1562,8 @@
     }
     const dr = memberDraft(me, ym);
     html += '<section class="card wide"><h2>' + esc(me.name) + ' さんの希望（' + y + '年' + m + '月）</h2>' +
+      (mo.compOffMode === 'wish' ? '<p class="hint"><b>代休は「代」で、取りたい日を自分で選びます</b>（休日勤務などで発生した日数まで）。' +
+        ((mo.pending || {})[me.id] && mo.pending[me.id].length ? '<br><b class="bad-text">リンクを受け取った時点で、代休の日が未定の分: ' + mo.pending[me.id].length + '日</b>（' + mo.pending[me.id].map(esc).join('／') + '）' : '') + '</p>' : '') +
       wishCalendar(mo.days, (date) => draftMark(dr, mo, date), true) + '</section>' +
       '<section class="card wide send-card"><h2>管理者に送る</h2>' +
       (dr.changed || !dr.code ? '<p class="hint">入力が終わったら「送るコードを作る」を押し、出てきたコードをコピーして、院内メールやチャットなどで管理者に送ってください。送ったあとに直したときは、もう一度作って送ってください（新しいものが使われます）。</p>' +
@@ -1631,7 +1653,7 @@
     const dn = (list) => (list || []).map((d) => Number(String(d).slice(8))).filter((n) => n >= 1);
     const marks = {};
     for (const p of everyone) {
-      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), wishDay: dn((md.wishDay || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).map((c) => c.date)) };
+      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), wishDay: dn((md.wishDay || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).filter((c) => !c.auto).map((c) => c.date)), autoOff: dn(((md.compOff || {})[p.id] || []).filter((c) => c.auto).map((c) => c.date)) };
       for (const k of Object.keys(o)) if (!o[k].length) delete o[k];
       if (Object.keys(o).length) marks[p.id] = o;
     }
@@ -1644,7 +1666,7 @@
       k: 'duty-roster-member', v: 1, at: Date.now(), msg: ui.pkgMsg || '',
       staff: people.map((p) => ({ id: p.id, name: p.name, lid: p.loginId, ph: p.pinHash })),
       people: everyone.map((p) => ({ id: p.id, name: p.name })),
-      months: { [key]: { days, marks, roster } },
+      months: { [key]: { days, marks, roster, pending: pendingCompOffs(), compOffMode: state.settings.compOffMode === 'auto' ? 'auto' : 'wish' } },
     };
   }
 
@@ -1676,9 +1698,13 @@
       const [y, m] = r.ym.split('-').map(Number);
       ui.y = y; ui.m = m;
       const md = monthData(r.ym);
-      for (const f of MY_MARKS) md[FIELD_OF[f]][r.sid] = [];
+      const fields = MY_MARKS.filter((f) => FIELD_OF[f]);
+      for (const f of fields) md[FIELD_OF[f]][r.sid] = [];
+      // 代休希望（手で入れた代休）も届いた内容で置き換える（自動の代休は入れ直す）
+      if (md.compOff[r.sid]) md.compOff[r.sid] = md.compOff[r.sid].filter((c) => c.auto && !c.date.startsWith(r.ym));
       for (const f of MY_MARKS) for (const n of r.marks[f] || []) setMark(md, r.sid, r.ym + '-' + String(n).padStart(2, '0'), f);
-      for (const f of MY_MARKS) if (!md[FIELD_OF[f]][r.sid].length) delete md[FIELD_OF[f]][r.sid];
+      for (const f of fields) if (!md[FIELD_OF[f]][r.sid].length) delete md[FIELD_OF[f]][r.sid];
+      if (md.compOff[r.sid] && !md.compOff[r.sid].length) delete md.compOff[r.sid];
       md.wishImportedAt = Object.assign({}, md.wishImportedAt, { [r.sid]: r.at });
       if (hasCompOffRule()) refreshCompOff();
     }
@@ -1732,8 +1758,7 @@
         if (!isStaffRole()) return true;
         const md = monthData();
         const cur = markOf(md, session.staffId, b.dataset.date);
-        if (cur === 'off' || cur === 'autoOff') { toast('代休の日は管理者が決めます'); return true; }
-        setMark(md, session.staffId, b.dataset.date, nextMyMark(cur));
+        setMark(md, session.staffId, b.dataset.date, nextMyMark(cur === 'autoOff' ? '' : cur));
         if (hasCompOffRule()) refreshCompOff();
         save(); render();
         return true;
@@ -2196,6 +2221,7 @@
       const k = el.dataset.setting;
       if (k === 'type') s.enabledTypes[el.dataset.type] = el.checked;
       else if (k === 'cumulativeScope') s.cumulativeScope = el.value;
+      else if (k === 'compOffMode') { s.compOffMode = el.value; if (hasCompOffRule()) refreshCompOff(); }
       else s[k] = el.checked;
       save();
       render();

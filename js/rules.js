@@ -579,7 +579,8 @@
         for (const r of this._over(v, s.id, p)) {
           const span = s.name + 'さん ' + md(v.dateOf(r.start)) + '〜' + md(v.dateOf(r.end)) + 'が' + r.len + '日連続勤務（上限' + p.maxDays + '日）';
           // 翌月にまたがり、翌月側で代休を入れれば解消できる区間は「注意」にとどめる
-          if (p.autoCompOff && r.end > v.monthLast) out.push({ staffId: s.id, level: 'soft', message: span + '。翌月の当直表を作るときに翌月の日へ代休が入ります（翌月の予定は通常勤務と仮定）' });
+          if (p.autoCompOff && v.compOffMode === 'wish') out.push({ staffId: s.id, level: 'soft', message: span + '。この期間の中に代休の希望日（代）を入れると解消します' });
+          else if (p.autoCompOff && r.end > v.monthLast) out.push({ staffId: s.id, level: 'soft', message: span + '。翌月の当直表を作るときに翌月の日へ代休が入ります（翌月の予定は通常勤務と仮定）' });
           else out.push({ staffId: s.id, message: span });
         }
       }
@@ -618,7 +619,7 @@
   register({
     id: 'holidayCompOff',
     name: '休日勤務の代休',
-    description: '休みの日に勤務したら、代休を自動で入れます。「どの日を休みの日とするか」「入りの日・明けの日を数えるか」「1日ごとか勤務1回ごとか」「何日分か」「いつまでに取るか」を選べます。部門や勤務ごとに条件を分けて複数作ることもでき、その場合は発生する代休を合計します。',
+    description: '休みの日に勤務したら、代休が発生します（「基本設定」の「代休の日の決め方」で、職員の希望日だけにするか、自動で入れるかを選べます）。「どの日を休みの日とするか」「入りの日・明けの日を数えるか」「1日ごとか勤務1回ごとか」「何日分か」「いつまでに取るか」を選べます。部門や勤務ごとに条件を分けて複数作ることもでき、その場合は発生する代休を合計します。',
     example: '土日祝の勤務 → 1日につき代休1日（土曜夜勤は土・日で2日、金曜夜勤・日曜夜勤は1日）',
     levels: ['hard', 'soft'], defaultLevel: 'hard', defaultWeight: 5,
     params: [
@@ -687,6 +688,7 @@
         for (const c of v.unmetCompOffCredits(s.id)) {
           if (c.params !== p || c.day > v.monthLast || c.to < v.monthFirst) continue;
           const head = s.name + 'さん ' + c.label + 'の代休が入っていません';
+          if (v.compOffMode === 'wish') { out.push({ staffId: s.id, level: 'soft', message: s.name + 'さん ' + c.label + 'の代休の日が、まだ決まっていません（期限 ' + md(v.dateOf(c.to)) + '。職員が「代」で希望日を入れます）' }); continue; }
           if (c.to > v.monthLast) out.push({ staffId: s.id, level: 'soft', message: head + '（期限は' + md(v.dateOf(c.to)) + '。今月内に置けない場合は、翌月の当直表を作るときに入ります）' });
           else out.push({ staffId: s.id, message: head + '（期限 ' + md(v.dateOf(c.to)) + '）' });
         }

@@ -41,6 +41,7 @@
       },
       regularDay: { label: '日勤', start: '08:30', end: '17:15' }, // 平日の通常勤務（表示用）
       nightStartDayWork: false, // 夜勤入りの日に日中の日勤もするか（表示用）
+      compOffMode: 'wish', // 代休の日の決め方: 'wish'＝職員の希望日（代）だけ / 'auto'＝希望日を優先し、残りは自動
       // 以下は旧版の設定。defaultRules() で条件に変換するためだけに残している
       restDays: 1,
       allowSameDayDayNight: false,
@@ -359,6 +360,8 @@
       /** 夜勤希望の日 */
       wishNight: (id) => ctx.wishNight.get(id) || new Set(),
       wishDay: (id) => ctx.wishDay.get(id) || new Set(),
+      /** 代休の日の決め方（'wish' = 職員の希望日だけ） */
+      compOffMode: ctx.settings.compOffMode === 'wish' ? 'wish' : 'auto',
       assignedTo: (key) => (has && ignore.has(key) ? undefined : st.assign.get(key)),
       slotsOnDate: (date) => ctx.slotsByDate.get(date) || [],
       // --- 勤務カレンダー・代休 ---
@@ -633,6 +636,7 @@
    */
   function placeCompOffs(ctx, st) {
     const notes = [];
+    if (ctx.settings.compOffMode === 'wish') return notes; // 希望制: 代休の日は職員の希望（手で入れた代休）だけ
     const demandRules = ctx.rules.filter((r) => r.def.compOffDemand);
     const creditRules = ctx.rules.filter((r) => r.def.compOffCredits);
     const hard = ctx.compOffRules.filter((r) => r.level === 'hard');
@@ -903,6 +907,24 @@
         else if (!ctx.regular.get(p.id)[dn - ctx.rangeStart]) pushOff('soft', { message: 'もともと出勤しない日です' });
         for (const x of compOffViolations(ctx, st, p.id, dn, ctx.compOffRules.filter((r) => r.level === 'hard'))) pushOff('error', x);
         for (const x of compOffViolations(ctx, st, p.id, dn, ctx.compOffRules.filter((r) => r.level === 'soft'))) pushOff('soft', x);
+      }
+    }
+    // 発生した代休の日数より多く代休を入れていないか（休日勤務の代休などの条件があるとき）
+    const creditRuleList = ctx.rules.filter((r) => r.def.compOffCredits);
+    if (creditRuleList.length && !ctx.rules.some((r) => r.def.compOffDemand && r.params.extraCompOff)) {
+      for (const p of ctx.staff) {
+        if (!p.active) continue;
+        const offs = [...st.compOff.get(p.id)].sort((a, b) => a - b);
+        const used = new Set();
+        for (const c of creditsOf(ctx, vAll, p.id).sort((a, b) => a.to - b.to || a.from - b.from)) {
+          const d = offs.find((x) => !used.has(x) && x >= c.from && x <= c.to);
+          if (d !== undefined) used.add(d);
+        }
+        const extra = offs.filter((dn) => !used.has(dn) && dn >= ctx.first && dn <= ctx.last);
+        if (extra.length) {
+          issues.push({ key: null, staffId: p.id, level: 'soft', ruleId: null, ruleName: '代休',
+            message: p.name + 'さん: 代休が、休日勤務などで発生した日数より' + extra.length + '日多くなっています（' + extra.map((dn) => Number(fromDayNum(dn).slice(5, 7)) + '/' + Number(fromDayNum(dn).slice(8))).join('・') + '。期限の外の日も含みます）' });
+        }
       }
     }
     const counts = {};
