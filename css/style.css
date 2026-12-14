@@ -395,3 +395,6 @@ table.personal tr.group-head th small { font-weight: 400; color: var(--ink-2, #5
 .wc-day.wishDay, table.wish-all td.wishDay { background: #fff4dc; }
 /* 勤務の制限 */
 select.preset-on { background: #fff4dc; border-color: #e0a800; font-weight: 600; }
+/* 職員への公開 */
+.publish-bar { margin: 0 0 .6rem; padding: .4rem .7rem; border-radius: 6px; background: #fff4dc; border: 1px solid #e8c97a; font-size: .9rem; }
+.publish-bar.on, .publish-bar.auto { background: #eaf7ee; border-color: #9fd3ae; }

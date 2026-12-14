@@ -304,9 +304,34 @@
       b.hidden = staffRole && !STAFF_TABS.includes(b.dataset.tab);
       b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab));
     });
-    if (staffRole) { $view.innerHTML = ui.tab === 'requests' ? renderMyRequests() : ui.tab === 'roster' ? renderRosterReadOnly() : renderPersonal(); return; }
+    if (staffRole) {
+      if (ui.tab !== 'requests' && !staffCanSee(ym())) { $view.innerHTML = notPublishedNotice(); return; }
+      $view.innerHTML = ui.tab === 'requests' ? renderMyRequests() : ui.tab === 'roster' ? renderRosterReadOnly() : renderPersonal();
+      return;
+    }
     const fn = { roster: renderRoster, personal: renderPersonal, requests: renderRequests, rules: renderRules, staff: renderStaff, depts: renderDepts, settings: renderSettings, data: renderData, access: renderAccess }[ui.tab];
-    $view.innerHTML = fn();
+    $view.innerHTML = (ui.tab === 'roster' || ui.tab === 'personal' ? publishBar() : '') + fn();
+  }
+
+  // ---------------- 職員への公開（翌月までは自動、2か月先からは管理者が公開） ----------------
+  function autoPublishLimit() {
+    const now = new Date();
+    const n = S.addMonths(now.getFullYear(), now.getMonth() + 1, 1);
+    return S.ymKey(n.y, n.m);
+  }
+  /** 職員がこの月の勤務表を見られるか（当月以前と翌月は常に。2か月以上先は管理者が公開した月だけ） */
+  function staffCanSee(key) { return key <= autoPublishLimit() || !!(state.months[key] && state.months[key].published); }
+  function notPublishedNotice() {
+    return '<section class="card"><h2>' + ui.y + '年' + ui.m + '月の勤務表</h2><p>この月の勤務表は、まだ公開されていません。管理者が公開すると見られるようになります。</p>' +
+      '<p class="hint">翌月までの勤務表はいつでも見られます。希望の入力は「不可日・年休・希望」タブから先の月の分もできます。</p></section>';
+  }
+  function publishBar() {
+    if (!state.staff.length) return '';
+    const key = ym();
+    if (key <= autoPublishLimit()) return '<p class="publish-bar auto">職員への公開: <b>公開中</b>（翌月までは自動で公開されます）</p>';
+    const on = !!(state.months[key] && state.months[key].published);
+    return '<p class="publish-bar' + (on ? ' on' : '') + '"><label class="check-inline"><input type="checkbox" data-publish="' + key + '"' + (on ? ' checked' : '') + '> ' + ui.y + '年' + ui.m + '月の勤務表を職員に公開する</label>' +
+      ' <small class="hint">' + (on ? '職員のログイン画面と、これから作る配布リンクで見られます。' : '2か月以上先の月は、公開するまで職員には見えません（希望の入力はできます）。') + '</small></p>';
   }
 
   function emptyStaffNotice() {
@@ -1579,7 +1604,8 @@
     html += '<section class="card wide"><h2>職員への配布リンク（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">職員が<b>自分のスマホやPC</b>で希望を入れるためのリンクです。リンクを開いた端末は職員用の画面になり、ログインID＋PINでログインして希望を入れ、「返送コード」を管理者に送ります。サーバーを使わないため、データはリンクの中に入っています（ログインID・名前・PINのハッシュ・全員の入力済みの希望・勤務表。職員の画面の「みんなの希望」で、全員の希望を閲覧できます）。<b>職場の中だけで共有</b>してください。</p>' +
       '<p class="hint">対象: ログインIDとPINのある在籍職員 ' + ready.length + '名' + (state.staff.filter((p) => p.active).length > ready.length ? '（未設定の人はログインできません）' : '') + '。月は画面上の ‹ › で切り替えます。</p>' +
-      '<label class="check-inline"><input type="checkbox" id="pkg-roster"' + (ui.pkgRoster !== false ? ' checked' : '') + '> この月の勤務表も見られるようにする（作成済みのとき）</label><br>' +
+      '<label class="check-inline"><input type="checkbox" id="pkg-roster"' + (ui.pkgRoster !== false ? ' checked' : '') + '> この月の勤務表も見られるようにする（作成済みで、職員に公開している月のとき）</label>' +
+      (staffCanSee(ym()) ? '' : ' <small class="bad-text">この月はまだ職員に公開していないため、勤務表は載りません（「当直表」タブで公開できます）</small>') + '<br>' +
       '<input type="text" id="pkg-msg" class="wide-input" placeholder="職員へのメッセージ（例: 1月分の希望は12/20までに送ってください）" value="' + esc(ui.pkgMsg || '') + '"> ' +
       '<button type="button" class="btn primary small" data-action="make-link"' + (ready.length ? '' : ' disabled') + '>リンクを作る</button>';
     if (ui.link) {
@@ -1610,7 +1636,7 @@
       if (Object.keys(o).length) marks[p.id] = o;
     }
     let roster = null;
-    if (ui.pkgRoster !== false && md.assignments && Object.keys(md.assignments).length) {
+    if (ui.pkgRoster !== false && staffCanSee(key) && md.assignments && Object.keys(md.assignments).length) {
       const r = rosterRows();
       roster = { head: r.head, rows: r.rows.map((x) => x.cells.map(String)) };
     }
@@ -2074,6 +2100,12 @@
       return;
     }
     if (el.id === 'pkg-roster') { ui.pkgRoster = el.checked; return; }
+    if (el.dataset.publish) {
+      const md = monthData(el.dataset.publish);
+      md.published = el.checked;
+      save(); render(); toast(el.checked ? '職員に公開しました' : '公開をやめました（配布済みのリンクの中身は変わりません）');
+      return;
+    }
     if (el.id === 'pkg-msg') { ui.pkgMsg = el.value.trim(); return; }
     if (el.matches('select[data-slot]')) {
       const md = monthData();
