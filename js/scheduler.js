@@ -177,9 +177,9 @@
   /*
    * input = {
    *   year, month, staff, settings, rules, departments: [{id, name}]（部署マスタ。職員の dept はこの id）, empTypes: [{id, name}]（雇用区分マスタ。職員の empType）,
-   *   unavailable: {staffId: ['YYYY-MM-DD', ...]}, wishes: {staffId: [...]},
+   *   unavailable: {staffId: ['YYYY-MM-DD', ...]}, wishes: {staffId: [...]}  … ○＝日勤希望（休日はその日の休日日勤に入りたい。夜勤の入り・明け・代休にしない）,
    *   wishNight: {staffId: [...]}  … 夜勤希望（その日に夜勤＝日をまたぐ勤務に入りたい）,
-   *   wishDay: {staffId: [...]}  … 日勤希望（休日はその日の休日日勤に入りたい。平日は夜勤の入り・明け・代休にしない）,
+   *   wishDay: {staffId: [...]}  … 旧形式の日勤希望。wishes に合わせて扱う
    *   assignments: {slotKey: staffId}, locks: {slotKey: true},
    *   leave: {staffId: ['YYYY-MM-DD', ...]}  … 「休」（年休など出勤しない日）。前月・翌月分を含めてよい
    *   compOff: {staffId: [{date, auto}]}     … 代休。auto=true は自動で入れたもの（再計算で入れ直す）。前月・翌月分は固定扱い
@@ -234,9 +234,8 @@
     const staffById = new Map(staff.map((p) => [p.id, p]));
     const toSet = (obj, id) => new Set((obj && obj[id]) || []);
     const unavailable = new Map(staff.map((p) => [p.id, toSet(input.unavailable, p.id)]));
-    const wishes = new Map(staff.map((p) => [p.id, toSet(input.wishes, p.id)]));
+    const wishes = new Map(staff.map((p) => [p.id, new Set([...toSet(input.wishes, p.id), ...toSet(input.wishDay, p.id)])]));
     const wishNight = new Map(staff.map((p) => [p.id, toSet(input.wishNight, p.id)]));
-    const wishDay = new Map(staff.map((p) => [p.id, toSet(input.wishDay, p.id)]));
     const prior = new Map(staff.map((p) => {
       const c = (input.priorCounts && input.priorCounts[p.id]) || {};
       const row = {};
@@ -278,7 +277,7 @@
       compOffAll.set(p.id, all); compOffFixed.set(p.id, fixed);
     }
     return {
-      input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, wishNight, wishDay, prior, external, activeTypes,
+      input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, wishNight, prior, external, activeTypes,
       first, last, rangeStart, rangeLen, rangeDays, leave, regular, compOffAll, compOffFixed, times,
       rules, compOffRules, hardChecks: rules.filter((r) => r.level === 'hard' && r.def.check), softChecks: rules.filter((r) => r.level === 'soft' && r.def.check),
     };
@@ -356,10 +355,12 @@
       monthList: (id) => (st.byStaff.get(id) || []).filter((a) => !a.external && !(has && ignore.has(a.key))),
       count: (id) => st.cnt.get(id) || {},
       prior: (id) => ctx.prior.get(id) || {},
+      /** ○（日勤希望）の日 */
       wishes: (id) => ctx.wishes.get(id) || new Set(),
       /** 夜勤希望の日 */
       wishNight: (id) => ctx.wishNight.get(id) || new Set(),
-      wishDay: (id) => ctx.wishDay.get(id) || new Set(),
+      /** 旧名。○ と同じ */
+      wishDay: (id) => ctx.wishes.get(id) || new Set(),
       /** 代休の日の決め方（'wish' = 職員の希望日だけ） */
       compOffMode: ctx.settings.compOffMode === 'wish' ? 'wish' : 'auto',
       assignedTo: (key) => (has && ignore.has(key) ? undefined : st.assign.get(key)),

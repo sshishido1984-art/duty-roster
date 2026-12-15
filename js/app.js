@@ -19,7 +19,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 8, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
+    return { version: 9, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
   }
   function defaultAuth() { return { enabled: false, adminSalt: '', adminHash: '' };
   }
@@ -116,7 +116,16 @@
       }
     }
     st.months = obj.months && typeof obj.months === 'object' ? obj.months : {};
-    st.version = 8;
+    // 版9: 「日」（日勤希望）は「○」に一本化。これまでの「日」は「○」へ移す
+    if ((obj.version || 1) < 9) {
+      for (const md of Object.values(st.months)) {
+        if (!md || !md.wishDay) continue;
+        md.wishes = md.wishes || {};
+        for (const [id, list] of Object.entries(md.wishDay)) md.wishes[id] = [...new Set((md.wishes[id] || []).concat(list || []))].sort();
+        delete md.wishDay;
+      }
+    }
+    st.version = 9;
     return st;
   }
 
@@ -135,7 +144,7 @@
     key = key || ym();
     if (!state.months[key]) state.months[key] = {};
     const md = state.months[key];
-    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'wishNight', 'wishDay', 'leave', 'compOff']) if (!md[f]) md[f] = {};
+    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'wishNight', 'leave', 'compOff']) if (!md[f]) md[f] = {};
     return md;
   }
   function peekMonth(key) { return state.months[key] || null; }
@@ -222,7 +231,7 @@
     }
     return {
       year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, empTypes: state.empTypes, settings: state.settings, rules: state.rules,
-      unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, wishDay: md.wishDay, assignments: md.assignments, locks: md.locks,
+      unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, assignments: md.assignments, locks: md.locks,
       leave, compOff, external: adj.external, priorCounts: priorCounts(),
     };
   }
@@ -473,7 +482,7 @@
     }
     const [kDate, kType] = key.split('|');
     const overnight = state.settings.shiftDefs[kType] && state.settings.shiftDefs[kType].end <= state.settings.shiftDefs[kType].start;
-    const wish = (id) => ((md.wishNight[id] || []).includes(kDate) && overnight ? ' ★夜勤希望' : (md.wishDay[id] || []).includes(kDate) ? (overnight ? ' ▲日勤希望の日' : ' ★日勤希望') : (md.wishes[id] || []).includes(kDate) ? ' ★希望' : '');
+    const wish = (id) => ((md.wishNight[id] || []).includes(kDate) && overnight ? ' ★夜勤希望' : (md.wishes[id] || []).includes(kDate) ? (overnight ? ' ▲日勤希望の日' : ' ★日勤希望') : '');
     const opt = (p, prefix, suffix) => '<option value="' + esc(p.id) + '"' + (p.id === current ? ' selected' : '') + '>' + prefix + esc(p.name) + suffix + '</option>';
     let opts = '<option value="">— 未割当 —</option>';
     if (ok.length) opts += '<optgroup label="割当可能">' + ok.map(({ p }) => opt(p, '', wish(p.id))).join('') + '</optgroup>';
@@ -767,20 +776,18 @@
   const MARKS = {
     ng: { label: '×', name: '不可日', desc: '夜勤・休日日勤に入れない（平日の日勤はする）' },
     leave: { label: '年', name: '年休', desc: '出勤せず、夜勤・休日日勤にも入れない' },
-    wish: { label: '○', name: '希望日', desc: 'どの勤務でもよいので、できるだけ夜勤・休日日勤に入れる' },
+    wish: { label: '○', name: '日勤希望', desc: '日勤で働きたい日。休日はその日の休日日勤にできるだけ入れ、夜勤の入り・明けと代休はできるだけ入れない' },
     wishNight: { label: '夜', name: '夜勤希望', desc: 'その日の夜勤（入り）にできるだけ入れる' },
-    wishDay: { label: '日', name: '日勤希望', desc: '休日はその日の休日日勤にできるだけ入れる。平日は夜勤の入り・明け・代休をできるだけ入れない' },
     off: { label: '代', name: '代休希望', desc: '代休を取りたい日（休日勤務などで発生した日数まで）。自動作成でも動かさない' },
   };
-  const CYCLE = ['', 'ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
-  const MARK_KEYS = ['ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
+  const CYCLE = ['', 'ng', 'leave', 'wish', 'wishNight', 'off'];
+  const MARK_KEYS = ['ng', 'leave', 'wish', 'wishNight', 'off'];
 
   function markOf(md, id, date) {
     if ((md.unavailable[id] || []).includes(date)) return 'ng';
     if ((md.leave[id] || []).includes(date)) return 'leave';
     if ((md.wishes[id] || []).includes(date)) return 'wish';
     if ((md.wishNight[id] || []).includes(date)) return 'wishNight';
-    if ((md.wishDay[id] || []).includes(date)) return 'wishDay';
     const c = (md.compOff[id] || []).find((x) => x.date === date);
     if (c) return c.auto ? 'autoOff' : 'off';
     return '';
@@ -804,10 +811,10 @@
       '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>日</th><th>代</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
-      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, wishDay: 0, off: 0 };
+      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
       html += '<tr><th class="sticky">' + esc(p.name) + '</th>' + days.map((d) => {
         const v = markOf(md, p.id, d.date);
         if (v) cnt[v === 'autoOff' ? 'off' : v]++;
@@ -815,21 +822,21 @@
         const label = v === 'autoOff' ? '代' : v ? MARKS[v].label : '';
         return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + '"><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
           esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '')) + '">' + label + '</button></td>';
-      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.wishNight + '</td><td class="num">' + cnt.wishDay + '</td><td class="num">' + cnt.off + '</td></tr>';
+      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.wishNight + '</td><td class="num">' + cnt.off + '</td></tr>';
     }
     return html + '</tbody></table></div>';
   }
 
   function setMark(md, id, date, mark) {
     const rm = (obj) => { obj[id] = (obj[id] || []).filter((d) => d !== date); };
-    rm(md.unavailable); rm(md.leave); rm(md.wishes); rm(md.wishNight); rm(md.wishDay);
+    rm(md.unavailable); rm(md.leave); rm(md.wishes); rm(md.wishNight);
+    if (md.wishDay) rm(md.wishDay);
     md.compOff[id] = (md.compOff[id] || []).filter((c) => c.date !== date);
     const add = (obj) => { obj[id] = (obj[id] || []).concat(date).sort(); };
     if (mark === 'ng') add(md.unavailable);
     if (mark === 'leave') add(md.leave);
-    if (mark === 'wish') add(md.wishes);
+    if (mark === 'wish' || mark === 'wishDay') add(md.wishes); // wishDay は旧形式（○と同じ）
     if (mark === 'wishNight') add(md.wishNight);
-    if (mark === 'wishDay') add(md.wishDay);
     if (mark === 'off') md.compOff[id] = md.compOff[id].concat({ date, auto: false }).sort((a, b) => (a.date < b.date ? -1 : 1));
     if (!md.compOff[id].length) delete md.compOff[id];
   }
@@ -1351,9 +1358,9 @@
   // 職員の端末: 管理者が作った「配布リンク」を開くと職員用の画面になり、希望を入れて「返送コード」を管理者に送る。
   const STAFF_TABS = ['requests', 'roster', 'personal'];
   const STAFF_ACTIONS = new Set(['req-mode', 'print-personal', 'export-personal-csv', 'my-req']);
-  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight', 'wishDay', 'off'];
+  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight', 'off'];
   const MY_CYCLE = [''].concat(MY_MARKS);
-  const FIELD_OF = { ng: 'unavailable', leave: 'leave', wish: 'wishes', wishNight: 'wishNight', wishDay: 'wishDay' };
+  const FIELD_OF = { ng: 'unavailable', leave: 'leave', wish: 'wishes', wishNight: 'wishNight' };
 
   function readSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
   let session = readSession();
@@ -1418,7 +1425,7 @@
         '<p class="hint">' + MY_MARKS.map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '＝' + MARKS[k].desc).join('／') + '。' +
         (mode === 'cycle' ? '日付を押すたびに ' + MY_CYCLE.slice(1).map((k) => MARKS[k].label).join(' → ') + ' → 空欄 と切り替わります。' : '') + '</p>';
     }
-    const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, wishDay: 0, off: 0 };
+    const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
     html += '<div class="wish-cal" role="grid"><div class="wc-head">' + ['日', '月', '火', '水', '木', '金', '土'].map((w, i) => '<span class="' + (i === 0 ? 'is-sun' : i === 6 ? 'is-sat' : '') + '">' + w + '</span>').join('') + '</div><div class="wc-body">';
     html += '<span class="wc-blank"></span>'.repeat(days[0] ? days[0].dow : 0);
     for (const d of days) {
@@ -1474,18 +1481,18 @@
     const avail = days.map(() => 0);
     let html = '<div class="table-wrap"><table class="wish-all"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '" title="' + esc(d.name || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + DOW[d.dow] + '</small></th>').join('') +
-      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>日</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
-      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, wishDay: 0 };
+      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
       html += '<tr' + (p.id === myId ? ' class="mine"' : '') + '><th class="sticky">' + esc(p.name) + '</th>' + days.map((d, i) => {
         const v = getMark(p.id, d.date);
-        if (cnt[v] !== undefined) cnt[v]++;
-        if (v === 'wish' || v === 'wishNight' || v === 'wishDay') avail[i]++;
+        if (v === 'autoOff') cnt.off++; else if (cnt[v] !== undefined) cnt[v]++;
+        if (v === 'wish' || v === 'wishNight') avail[i]++;
         const label = v === 'autoOff' || v === 'off' ? '代' : v ? MARKS[v].label : '';
         return '<td class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + ' ' + v + '"><span class="mark-' + v + '">' + label + '</span></td>';
       }).join('') + MY_MARKS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
     }
-    html += '</tbody><tfoot><tr><th class="sticky">○・夜・日の人数</th>' + avail.map((n) => '<td class="num">' + (n || '') + '</td>').join('') + '<td colspan="' + MY_MARKS.length + '"></td></tr></tfoot></table></div>';
+    html += '</tbody><tfoot><tr><th class="sticky">○・夜の人数</th>' + avail.map((n) => '<td class="num">' + (n || '') + '</td>').join('') + '<td colspan="' + MY_MARKS.length + '"></td></tr></tfoot></table></div>';
     return html + '<p class="hint">' + MY_MARKS.map((k) => MARKS[k].label + '＝' + MARKS[k].name).join('　') + '　代＝代休</p>';
   }
   function renderRosterView(head, rows, days, myName) {
@@ -1514,7 +1521,7 @@
     const mine = member.drafts[me.id] = member.drafts[me.id] || {};
     if (!mine[ym]) {
       const src = ((member.pkg.months[ym] || {}).marks || {})[me.id] || {};
-      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: (src.wish || []).slice(), wishNight: (src.wishNight || []).slice(), wishDay: (src.wishDay || []).slice(), off: (src.off || []).slice(), changed: false };
+      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: [...new Set((src.wish || []).concat(src.wishDay || []))].sort((a, b) => a - b), wishNight: (src.wishNight || []).slice(), off: (src.off || []).slice(), changed: false };
     }
     return mine[ym];
   }
@@ -1548,6 +1555,7 @@
         if (sid === me.id) return draftMark(dr, mo, date);
         const mk = (mo.marks || {})[sid] || {};
         for (const k of MY_MARKS) if ((mk[k] || []).includes(dn(date))) return k;
+        if ((mk.wishDay || []).includes(dn(date))) return 'wish'; // 旧形式
         return (mk.autoOff || []).includes(dn(date)) ? 'autoOff' : '';
       };
       html += '<section class="card wide"><h2>みんなの希望（' + y + '年' + m + '月）</h2>' +
@@ -1653,7 +1661,7 @@
     const dn = (list) => (list || []).map((d) => Number(String(d).slice(8))).filter((n) => n >= 1);
     const marks = {};
     for (const p of everyone) {
-      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), wishDay: dn((md.wishDay || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).filter((c) => !c.auto).map((c) => c.date)), autoOff: dn(((md.compOff || {})[p.id] || []).filter((c) => c.auto).map((c) => c.date)) };
+      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).filter((c) => !c.auto).map((c) => c.date)), autoOff: dn(((md.compOff || {})[p.id] || []).filter((c) => c.auto).map((c) => c.date)) };
       for (const k of Object.keys(o)) if (!o[k].length) delete o[k];
       if (Object.keys(o).length) marks[p.id] = o;
     }
@@ -1692,7 +1700,7 @@
       apply.push(r);
       log.push('<li>' + label + ': ' + MY_MARKS.map((f) => MARKS[f].label + (r.marks[f] || []).length).join(' ') + '</li>');
     }
-    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 年 ○ 夜 日 は、届いた内容で置き換わります。よろしいですか？')) return;
+    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 年 ○ 夜 代 は、届いた内容で置き換わります。よろしいですか？')) return;
     const keep = { y: ui.y, m: ui.m };
     for (const r of apply) {
       const [y, m] = r.ym.split('-').map(Number);
@@ -1702,7 +1710,7 @@
       for (const f of fields) md[FIELD_OF[f]][r.sid] = [];
       // 代休希望（手で入れた代休）も届いた内容で置き換える（自動の代休は入れ直す）
       if (md.compOff[r.sid]) md.compOff[r.sid] = md.compOff[r.sid].filter((c) => c.auto && !c.date.startsWith(r.ym));
-      for (const f of MY_MARKS) for (const n of r.marks[f] || []) setMark(md, r.sid, r.ym + '-' + String(n).padStart(2, '0'), f);
+      for (const f of MY_MARKS.concat('wishDay')) for (const n of r.marks[f] || []) setMark(md, r.sid, r.ym + '-' + String(n).padStart(2, '0'), f); // wishDay は旧形式
       for (const f of fields) if (!md[FIELD_OF[f]][r.sid].length) delete md[FIELD_OF[f]][r.sid];
       if (md.compOff[r.sid] && !md.compOff[r.sid].length) delete md.compOff[r.sid];
       md.wishImportedAt = Object.assign({}, md.wishImportedAt, { [r.sid]: r.at });
@@ -2086,7 +2094,7 @@
         download('当直表_条件セット.json', JSON.stringify({ kind: 'duty-roster-rules', version: 1, rules: state.rules }, null, 2), 'application/json');
         return;
       case 'rules-reset':
-        if (!confirm('条件を初期状態（休日・診療日、掛け持ち禁止・勤務間隔1日・夜勤と休日日勤の月の回数の均等化・夜勤は週1回まで・休日日勤は月1回まで・詰めすぎ防止・希望日・連続勤務6日まで・休日勤務の代休）に戻しますか？\n今の条件はすべて置き換わります。')) return;
+        if (!confirm('条件を初期状態（休日・診療日、掛け持ち禁止・勤務間隔1日・夜勤と休日日勤の月の回数の均等化・夜勤は週1回まで・休日日勤は月1回まで・詰めすぎ防止・日勤希望と夜勤希望・連続勤務6日まで・休日勤務の代休）に戻しますか？\n今の条件はすべて置き換わります。')) return;
         state.rules = S.defaultRules({});
         afterRulesChanged();
         break;
@@ -2099,7 +2107,7 @@
         return;
       }
       case 'clear-month':
-        if (!confirm(ui.y + '年' + ui.m + '月の割当・ロック・代休・不可日・休・希望日をすべて消しますか？')) return;
+        if (!confirm(ui.y + '年' + ui.m + '月の割当・ロック・代休・不可日・年休・希望をすべて消しますか？')) return;
         delete state.months[ym()];
         save();
         break;

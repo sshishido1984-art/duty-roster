@@ -713,10 +713,10 @@ test('夜勤希望の日の休日日勤は、希望どおりとみなさない',
   }
 });
 
-test('日勤希望（日）: 休日はその日の休日日勤に入り、平日はその日に夜勤の入り・明け・代休を入れない', () => {
+test('○（日勤希望）: 休日はその日の休日日勤に入り、その日に夜勤の入り・明け・代休を入れない', () => {
   // 12/6(日) p0 は日勤希望、12/9(水) p1 は日勤希望（夜勤の入り12/9・明けになる12/8入りを避ける）
   for (const seed of [75, 76, 77]) {
-    const input = baseInput({ wishDay: { p0: ['2026-12-06'], p1: ['2026-12-09'] } });
+    const input = baseInput({ wishes: { p0: ['2026-12-06'], p1: ['2026-12-09'] } });
     const r = S.generate(input, { seed });
     assert.strictEqual(r.assignments['2026-12-06|holidayDay'], 'p0', 'seed ' + seed);
     assert.notStrictEqual(r.assignments['2026-12-06|holidayNight'], 'p0');
@@ -724,6 +724,11 @@ test('日勤希望（日）: 休日はその日の休日日勤に入り、平日
     assert.notStrictEqual(r.assignments['2026-12-08|weekdayNight'], 'p1', 'seed ' + seed);
     assert.ok(!(r.compOff.p1 || []).some((c) => c.date === '2026-12-09'));
   }
+});
+
+test('旧形式の日勤希望（wishDay）も ○ と同じに扱う', () => {
+  const r = S.generate(baseInput({ wishDay: { p0: ['2026-12-06'] } }), { seed: 75 });
+  assert.strictEqual(r.assignments['2026-12-06|holidayDay'], 'p0');
 });
 
 test('職員ごとの制限: 夜勤は月1回のみ・夜勤免除・休日日勤免除・当直なし', () => {
@@ -844,7 +849,7 @@ test('SHA-256 が標準の値と一致する（日本語を含む）', () => {
     const found = Acc.findReplies('お疲れさまです\n' + code + '\nよろしく');
     assert.strictEqual(found.length, 1);
     const r = await Acc.readReply(found[0]);
-    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20], wishDay: [], off: [] });
+    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20], off: [] });
     assert.ok(Acc.verifyReply(r, ph));
     assert.ok(!Acc.verifyReply(r, Acc.pinHash('s1', '0421')));
     r.core[4].ng.push(7);
