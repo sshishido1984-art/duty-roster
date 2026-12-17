@@ -1215,7 +1215,7 @@
   function renderEmpTypes() {
     const list = state.empTypes;
     const count = (id) => state.staff.filter((p) => p.empType === id).length;
-    let html = '<section class="card"><h2>雇用区分</h2>' +
+    let html = '<section class="card wide"><h2>雇用区分</h2>' +
       '<p class="hint">正職員・嘱託職員・パートなどの区分を登録し、下の職員一覧の「雇用区分」で選びます。条件の「対象の職員」で「雇用区分を選ぶ」にすると、区分ごとに条件を付けられます（例: 嘱託職員は休日夜勤に入らない、パート職員の夜勤は月2回まで）。</p>' +
       '<div class="inline-add"><input type="text" id="new-emptype" placeholder="区分名（例: 再雇用職員）" aria-label="追加する雇用区分"> ' +
       '<button type="button" class="btn primary small" data-action="add-emptype">追加</button> ' +
@@ -1223,15 +1223,15 @@
     if (list.length) {
       html += '<p class="hint"><b>出勤曜日の既定</b>: チェックした曜日が、その区分を選んだ職員の出勤曜日に自動で入ります（既定: 正職員は月〜金＋土日祝、それ以外の区分は月〜金）。何もチェックしなければ「指定なし」で、職員ごとに設定します。既定を変えたら「この区分の職員に反映」で、登録済みの職員にもまとめて反映できます。</p>' +
         '<p class="hint"><b>入れる勤務</b>: チェックを外した勤務には、その区分の職員を割り当てません（職員ごとの設定より優先）。既定は、正職員（正規職員）だけ夜勤・休日日勤に入れ、それ以外の区分は入れません。</p>' +
-        '<table class="depts emptypes"><thead><tr><th>区分名</th><th>入れる勤務</th><th>出勤曜日の既定</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
+        '<div class="table-wrap"><table class="depts emptypes"><thead><tr><th>区分名</th><th>入れる勤務</th><th>出勤曜日の既定</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
         '<tr><td><input type="text" value="' + esc(d.name) + '" data-emp-field="name" data-emp="' + esc(d.id) + '" aria-label="区分名"></td>' +
         '<td class="nowrap">' + TYPES.filter((t) => state.settings.enabledTypes[t.id]).map((t) => '<label class="check-inline"><input type="checkbox" data-emp-field="type" data-type="' + t.id + '" data-emp="' + esc(d.id) + '"' + (!d.types || d.types[t.id] !== false ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') + '</td>' +
         '<td class="nowrap dows">' + DOW_ORDER.map((w) => '<label title="' + (w === 7 ? '祝日・施設の休日' : DOW[w] + '曜') + '"><input type="checkbox" data-emp-field="dow" data-dow="' + w + '" data-emp="' + esc(d.id) + '"' + ((d.workDows || []).includes(w) ? ' checked' : '') + '>' + dowLabel(w) + '</label>').join('') +
           (Array.isArray(d.workDows) && d.workDows.length ? '' : ' <small class="hint">指定なし</small>') + '</td>' +
-        '<td class="num">' + count(d.id) + '名' + (count(d.id) && Array.isArray(d.workDows) && d.workDows.length ? ' <button type="button" class="btn small" data-action="apply-emp-dows" data-emp="' + esc(d.id) + '">この区分の職員に反映</button>' : '') + '</td>' +
+        '<td class="num nowrap">' + count(d.id) + '名' + (count(d.id) && Array.isArray(d.workDows) && d.workDows.length ? ' <button type="button" class="btn small" data-action="apply-emp-dows" data-emp="' + esc(d.id) + '">この区分の職員に反映</button>' : '') + '</td>' +
         '<td class="nowrap"><button type="button" class="btn small ghost" data-action="move-emptype" data-dir="-1" data-emp="' + esc(d.id) + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
         '<button type="button" class="btn small ghost" data-action="move-emptype" data-dir="1" data-emp="' + esc(d.id) + '"' + (i === list.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
-        '<button type="button" class="btn small danger" data-action="delete-emptype" data-emp="' + esc(d.id) + '">削除</button></td></tr>').join('') + '</tbody></table>';
+        '<button type="button" class="btn small danger" data-action="delete-emptype" data-emp="' + esc(d.id) + '">削除</button></td></tr>').join('') + '</tbody></table></div>';
     }
     return html + '</section>';
   }
