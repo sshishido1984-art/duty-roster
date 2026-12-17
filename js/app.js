@@ -163,7 +163,7 @@
     key = key || ym();
     if (!state.months[key]) state.months[key] = {};
     const md = state.months[key];
-    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'wishNight', 'leave', 'compOff']) if (!md[f]) md[f] = {};
+    for (const f of ['assignments', 'locks', 'unavailable', 'wishes', 'wishNight', 'leave', 'trip', 'compOff']) if (!md[f]) md[f] = {};
     return md;
   }
   function peekMonth(key) { return state.months[key] || null; }
@@ -227,7 +227,7 @@
 
   /** 前月・翌月の当直、休、代休（勤務間隔・連続勤務の月またぎ判定に使う） */
   function adjacentData() {
-    const external = [], leave = {}, compOff = {};
+    const external = [], leave = {}, trip = {}, compOff = {};
     for (const delta of [-1, 1]) {
       const o = S.addMonths(ui.y, ui.m, delta);
       const md = peekMonth(S.ymKey(o.y, o.m));
@@ -237,23 +237,25 @@
         external.push({ date, type, staffId: id });
       }
       for (const [id, dates] of Object.entries(md.leave || {})) (leave[id] = leave[id] || []).push(...dates);
+      for (const [id, dates] of Object.entries(md.trip || {})) (trip[id] = trip[id] || []).push(...dates);
       for (const [id, list] of Object.entries(md.compOff || {})) (compOff[id] = compOff[id] || []).push(...list.map((c) => ({ date: c.date, auto: false })));
     }
-    return { external, leave, compOff };
+    return { external, leave, trip, compOff };
   }
 
   function buildInput() {
     const md = monthData();
     const adj = adjacentData();
-    const leave = {}, compOff = {};
+    const leave = {}, trip = {}, compOff = {};
     for (const p of state.staff) {
       leave[p.id] = (md.leave[p.id] || []).concat(adj.leave[p.id] || []);
+      trip[p.id] = (md.trip[p.id] || []).concat(adj.trip[p.id] || []);
       compOff[p.id] = (md.compOff[p.id] || []).concat(adj.compOff[p.id] || []);
     }
     return {
       year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, empTypes: state.empTypes, masters: state.masters, settings: state.settings, rules: state.rules,
       unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, assignments: md.assignments, locks: md.locks,
-      leave, compOff, external: adj.external, priorCounts: priorCounts(),
+      leave, trip, compOff, external: adj.external, priorCounts: priorCounts(),
     };
   }
 
@@ -644,6 +646,7 @@
       ake: { mark: '明', name: '夜勤明け', time: '〜' + night.end },
       compOff: { mark: '代', name: '代休', time: '' },
       leave: { mark: '年', name: '年休', time: '' },
+      trip: { mark: '張', name: '出張', time: '' },
       off: { mark: '', name: '出勤しない日', time: '' },
     };
   }
@@ -659,17 +662,17 @@
     const C = codeDefs();
     const people = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; });
     let html = '<section class="toolbar"><div class="legend">' +
-      ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => '<span class="lg"><b class="code c-' + k + '">' + C[k].mark + '</b>' + esc(C[k].name) + (C[k].time ? ' <small>' + esc(C[k].time) + '</small>' : '') + '</span>').join('') +
+      ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave', 'trip'].map((k) => '<span class="lg"><b class="code c-' + k + '">' + C[k].mark + '</b>' + esc(C[k].name) + (C[k].time ? ' <small>' + esc(C[k].time) + '</small>' : '') + '</span>').join('') +
       '</div><span class="spacer"></span><button type="button" class="btn" data-action="export-personal-csv">CSV出力</button><button type="button" class="btn" data-action="print-personal">印刷</button></section>' +
       '<p class="hint">夜勤は「入」の日の' + esc(C.nightIn.time) + 'から、「明」の日の' + esc(C.ake.time.replace('〜', '')) + 'までで、<b>夜勤1回＝入りと明けの2日の勤務</b>として出勤日数に数えます。休日の欄の「日」は休日日勤です。' +
       '職員は部署ごと（「部署」タブの並び順。部署未設定の人は最後）に並べています。表の下に、その日に日勤（休日日勤を含む）で出勤している人数を、全体と部署ごとに示します（夜勤の入り・明け・代休・年休の人は数えません）。部署ごとの最低人数（「部署」タブ）を設定すると「必要」の数が付き、下回る日が赤くなります。</p>' +
       '<div class="table-wrap"><table class="personal"><thead><tr><th class="sticky">職員</th>' +
       ps.days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>出勤<br>日数</th><th>夜勤<br><small>回</small></th><th>休日<br>日勤</th><th>代休</th><th>年休</th></tr></thead><tbody>';
+      '<th>出勤<br>日数</th><th>夜勤<br><small>回</small></th><th>休日<br>日勤</th><th>代休</th><th>年休</th><th>出張</th></tr></thead><tbody>';
     const dayCount = ps.days.map(() => 0);
     const groups = groupByDept(people, (r) => r.staffId);
     for (const g of groups) {
-    if (g.label) html += '<tr class="group-head"><th class="sticky">' + esc(g.label) + ' <small>' + g.items.length + '名</small></th><td colspan="' + (ps.days.length + 5) + '"></td></tr>';
+    if (g.label) html += '<tr class="group-head"><th class="sticky">' + esc(g.label) + ' <small>' + g.items.length + '名</small></th><td colspan="' + (ps.days.length + 6) + '"></td></tr>';
     g.items.forEach((r, gi) => {
       html += '<tr' + (g.label && gi === 0 ? ' class="group-first"' : '') + '><th class="sticky">' + esc(staffName(r.staffId)) + '</th>' + r.cells.map((c, i) => {
         const day = ps.days[i];
@@ -679,16 +682,16 @@
         return '<td class="pc ' + dayClass(day) + ' ' + c.codes.map((k) => 'c-' + k).join(' ') + '" title="' + esc(title) + '">' +
           c.codes.filter((k) => k !== 'off').map((k) => '<span class="code c-' + k + '">' + C[k].mark + '</span>').join('') + '</td>';
       }).join('') +
-        '<td class="num">' + r.totals.workDays + '</td><td class="num">' + r.totals.nightIn + '</td><td class="num">' + r.totals.holidayDay + '</td><td class="num">' + r.totals.compOff + '</td><td class="num">' + r.totals.leave + '</td></tr>';
+        '<td class="num">' + r.totals.workDays + '</td><td class="num">' + r.totals.nightIn + '</td><td class="num">' + r.totals.holidayDay + '</td><td class="num">' + r.totals.compOff + '</td><td class="num">' + r.totals.leave + '</td><td class="num">' + r.totals.trip + '</td></tr>';
     });
     }
-    html += '</tbody><tfoot><tr><th class="sticky">日勤の人数（全体）</th>' + dayCount.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + '">' + n + '</td>').join('') + '<td colspan="5"></td></tr>';
+    html += '</tbody><tfoot><tr><th class="sticky">日勤の人数（全体）</th>' + dayCount.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + '">' + n + '</td>').join('') + '<td colspan="6"></td></tr>';
     // 部署ごとの日勤の人数（必要人数の条件があれば不足を赤く）、部署を合わせた単位・タグの条件の人数
     const cr = deptCountRows(ps);
-    if (cr.length) html += '<tr class="dept-head"><th class="sticky">部署ごとの日勤の人数</th><td colspan="' + (ps.days.length + 5) + '"></td></tr>';
+    if (cr.length) html += '<tr class="dept-head"><th class="sticky">部署ごとの日勤の人数</th><td colspan="' + (ps.days.length + 6) + '"></td></tr>';
     for (const row of cr) {
       html += '<tr class="dept-row' + (row.kind === 'rule' ? ' unit-row' : '') + '"><th class="sticky" title="' + esc(row.title) + '">' + esc(row.label) + (row.min !== null ? ' <small>必要' + row.min + '</small>' : '') + '</th>' +
-        row.counts.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + (row.short[i] ? ' short' : '') + (row.muted[i] ? ' muted' : '') + '">' + n + '</td>').join('') + '<td colspan="5"></td></tr>';
+        row.counts.map((n, i) => '<td class="num ' + dayClass(ps.days[i]) + (row.short[i] ? ' short' : '') + (row.muted[i] ? ' muted' : '') + '">' + n + '</td>').join('') + '<td colspan="6"></td></tr>';
     }
     html += '</tfoot></table></div>';
     return html;
@@ -753,12 +756,12 @@
   function personalRows() {
     const ps = personalData();
     const C = codeDefs();
-    const head = ['職員'].concat(ps.days.map((d) => Number(d.date.slice(8)) + '(' + d.dowLabel + ')'), ['出勤日数', '夜勤', '休日日勤', '代休', '年休']);
+    const head = ['職員'].concat(ps.days.map((d) => Number(d.date.slice(8)) + '(' + d.dowLabel + ')'), ['出勤日数', '夜勤', '休日日勤', '代休', '年休', '出張']);
     const rows = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; }).map((r) => ({
       staffId: r.staffId,
       name: staffName(r.staffId),
       cells: r.cells.map((c) => c.codes.filter((k) => k !== 'off').map((k) => C[k].mark).join('/')),
-      totals: [r.totals.workDays, r.totals.nightIn, r.totals.holidayDay, r.totals.compOff, r.totals.leave],
+      totals: [r.totals.workDays, r.totals.nightIn, r.totals.holidayDay, r.totals.compOff, r.totals.leave, r.totals.trip],
     }));
     const groups = groupByDept(rows, (r) => r.staffId);
     return { head, rows: groups.flatMap((g) => g.items), groups, days: ps.days, C, counts: deptCountRows(ps) };
@@ -767,7 +770,7 @@
   function personalCsv() {
     const { head, groups, C } = personalRows();
     const cell = (v) => (/[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
-    const legend = ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => C[k].mark + '=' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join(' ');
+    const legend = ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave', 'trip'].map((k) => C[k].mark + '=' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join(' ');
     const { counts } = personalRows();
     const body = groups.flatMap((g) => (g.label ? [['【' + g.label + '】' + g.items.length + '名']] : []).concat(g.items.map((r) => [r.name].concat(r.cells, r.totals))));
     const lines = [[ui.y + '年' + ui.m + '月 個人別勤務表'], [legend], head].concat(body,
@@ -778,12 +781,12 @@
   function printPersonal() {
     const { head, groups, days, C, counts } = personalRows();
     let html = '<h1>' + ui.y + '年' + ui.m + '月 個人別勤務表</h1><p class="print-note">' +
-      esc(['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave'].map((k) => C[k].mark + '：' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join('　')) + '</p>' +
+      esc(['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave', 'trip'].map((k) => C[k].mark + '：' + C[k].name + (C[k].time ? ' ' + C[k].time : '')).join('　')) + '</p>' +
       '<table class="print-table personal-print"><thead><tr>' + head.map((h, i) => '<th class="' + (i > 0 && i <= days.length ? dayClass(days[i - 1]) : '') + '">' + esc(h).replace('(', '<br>').replace(')', '') + '</th>').join('') + '</tr></thead><tbody>' +
       groups.map((g) => (g.label ? '<tr class="group-head"><th colspan="' + head.length + '">' + esc(g.label) + '（' + g.items.length + '名）</th></tr>' : '') +
         g.items.map((r) => '<tr><td>' + esc(r.name) + '</td>' + r.cells.map((c, i) => '<td class="' + dayClass(days[i]) + '">' + esc(c) + '</td>').join('') + r.totals.map((t) => '<td>' + t + '</td>').join('') + '</tr>').join('')).join('') +
       '</tbody>' + (counts.length ? '<tfoot><tr><th colspan="' + head.length + '" class="print-sub">部署ごとの日勤の人数' + (counts.some((c) => c.short.some(Boolean)) ? '（※ は必要人数を下回る日）' : '') + '</th></tr>' +
-        counts.map((c) => '<tr><td>' + esc(c.label) + (c.min !== null ? '<br><small>必要' + c.min + '</small>' : '') + '</td>' + c.counts.map((n, i) => '<td class="' + dayClass(days[i]) + '">' + n + (c.short[i] ? '※' : '') + '</td>').join('') + '<td colspan="5"></td></tr>').join('') + '</tfoot>' : '') +
+        counts.map((c) => '<tr><td>' + esc(c.label) + (c.min !== null ? '<br><small>必要' + c.min + '</small>' : '') + '</td>' + c.counts.map((n, i) => '<td class="' + dayClass(days[i]) + '">' + n + (c.short[i] ? '※' : '') + '</td>').join('') + '<td colspan="6"></td></tr>').join('') + '</tfoot>' : '') +
       '</table>';
     document.getElementById('print-area').innerHTML = html;
     const pageStyle = document.createElement('style');
@@ -797,16 +800,18 @@
   const MARKS = {
     ng: { label: '×', name: '不可日', desc: '夜勤・休日日勤に入れない（平日の日勤はする）' },
     leave: { label: '年', name: '年休', desc: '出勤せず、夜勤・休日日勤にも入れない' },
+    trip: { label: '張', name: '出張', desc: '夜勤・休日日勤（前日の夜勤も）に入れない。休日の出張でも代休は発生しない' },
     wish: { label: '○', name: '日勤希望', desc: '日勤で働きたい日。休日はその日の休日日勤にできるだけ入れ、夜勤の入り・明けと代休はできるだけ入れない' },
     wishNight: { label: '夜', name: '夜勤希望', desc: 'その日の夜勤（入り）にできるだけ入れる' },
     off: { label: '代', name: '代休希望', desc: '代休を取りたい日（休日勤務などで発生した日数まで）。自動作成でも動かさない' },
   };
-  const CYCLE = ['', 'ng', 'leave', 'wish', 'wishNight', 'off'];
-  const MARK_KEYS = ['ng', 'leave', 'wish', 'wishNight', 'off'];
+  const CYCLE = ['', 'ng', 'leave', 'trip', 'wish', 'wishNight', 'off'];
+  const MARK_KEYS = ['ng', 'leave', 'trip', 'wish', 'wishNight', 'off'];
 
   function markOf(md, id, date) {
     if ((md.unavailable[id] || []).includes(date)) return 'ng';
     if ((md.leave[id] || []).includes(date)) return 'leave';
+    if ((md.trip[id] || []).includes(date)) return 'trip';
     if ((md.wishes[id] || []).includes(date)) return 'wish';
     if ((md.wishNight[id] || []).includes(date)) return 'wishNight';
     const c = (md.compOff[id] || []).find((x) => x.date === date);
@@ -832,10 +837,10 @@
       '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
-      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>張</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
-      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
+      const cnt = { ng: 0, leave: 0, trip: 0, wish: 0, wishNight: 0, off: 0 };
       html += '<tr><th class="sticky">' + esc(p.name) + '</th>' + days.map((d) => {
         const v = markOf(md, p.id, d.date);
         if (v) cnt[v === 'autoOff' ? 'off' : v]++;
@@ -843,19 +848,20 @@
         const label = v === 'autoOff' ? '代' : v ? MARKS[v].label : '';
         return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + '"><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
           esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '')) + '">' + label + '</button></td>';
-      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.wishNight + '</td><td class="num">' + cnt.off + '</td></tr>';
+      }).join('') + '<td class="num">' + cnt.ng + '</td><td class="num">' + cnt.leave + '</td><td class="num">' + cnt.trip + '</td><td class="num">' + cnt.wish + '</td><td class="num">' + cnt.wishNight + '</td><td class="num">' + cnt.off + '</td></tr>';
     }
     return html + '</tbody></table></div>';
   }
 
   function setMark(md, id, date, mark) {
     const rm = (obj) => { obj[id] = (obj[id] || []).filter((d) => d !== date); };
-    rm(md.unavailable); rm(md.leave); rm(md.wishes); rm(md.wishNight);
+    rm(md.unavailable); rm(md.leave); rm(md.trip); rm(md.wishes); rm(md.wishNight);
     if (md.wishDay) rm(md.wishDay);
     md.compOff[id] = (md.compOff[id] || []).filter((c) => c.date !== date);
     const add = (obj) => { obj[id] = (obj[id] || []).concat(date).sort(); };
     if (mark === 'ng') add(md.unavailable);
     if (mark === 'leave') add(md.leave);
+    if (mark === 'trip') add(md.trip);
     if (mark === 'wish' || mark === 'wishDay') add(md.wishes); // wishDay は旧形式（○と同じ）
     if (mark === 'wishNight') add(md.wishNight);
     if (mark === 'off') md.compOff[id] = md.compOff[id].concat({ date, auto: false }).sort((a, b) => (a.date < b.date ? -1 : 1));
@@ -1501,9 +1507,9 @@
   // 職員の端末: 管理者が作った「配布リンク」を開くと職員用の画面になり、希望を入れて「返送コード」を管理者に送る。
   const STAFF_TABS = ['requests', 'roster', 'personal'];
   const STAFF_ACTIONS = new Set(['req-mode', 'print-personal', 'export-personal-csv', 'my-req']);
-  const MY_MARKS = ['ng', 'leave', 'wish', 'wishNight', 'off'];
+  const MY_MARKS = ['ng', 'leave', 'trip', 'wish', 'wishNight', 'off'];
   const MY_CYCLE = [''].concat(MY_MARKS);
-  const FIELD_OF = { ng: 'unavailable', leave: 'leave', wish: 'wishes', wishNight: 'wishNight' };
+  const FIELD_OF = { ng: 'unavailable', leave: 'leave', trip: 'trip', wish: 'wishes', wishNight: 'wishNight' };
 
   function readSession() { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { return null; } }
   let session = readSession();
@@ -1568,7 +1574,7 @@
         '<p class="hint">' + MY_MARKS.map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '＝' + MARKS[k].desc).join('／') + '。' +
         (mode === 'cycle' ? '日付を押すたびに ' + MY_CYCLE.slice(1).map((k) => MARKS[k].label).join(' → ') + ' → 空欄 と切り替わります。' : '') + '</p>';
     }
-    const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
+    const cnt = { ng: 0, leave: 0, trip: 0, wish: 0, wishNight: 0, off: 0 };
     html += '<div class="wish-cal" role="grid"><div class="wc-head">' + ['日', '月', '火', '水', '木', '金', '土'].map((w, i) => '<span class="' + (i === 0 ? 'is-sun' : i === 6 ? 'is-sat' : '') + '">' + w + '</span>').join('') + '</div><div class="wc-body">';
     html += '<span class="wc-blank"></span>'.repeat(days[0] ? days[0].dow : 0);
     for (const d of days) {
@@ -1624,9 +1630,9 @@
     const avail = days.map(() => 0);
     let html = '<div class="table-wrap"><table class="wish-all"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '" title="' + esc(d.name || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + DOW[d.dow] + '</small></th>').join('') +
-      '<th>×</th><th>年</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
+      '<th>×</th><th>年</th><th>張</th><th>○</th><th>夜</th><th>代</th></tr></thead><tbody>';
     for (const p of people) {
-      const cnt = { ng: 0, leave: 0, wish: 0, wishNight: 0, off: 0 };
+      const cnt = { ng: 0, leave: 0, trip: 0, wish: 0, wishNight: 0, off: 0 };
       html += '<tr' + (p.id === myId ? ' class="mine"' : '') + '><th class="sticky">' + esc(p.name) + '</th>' + days.map((d, i) => {
         const v = getMark(p.id, d.date);
         if (v === 'autoOff') cnt.off++; else if (cnt[v] !== undefined) cnt[v]++;
@@ -1664,7 +1670,7 @@
     const mine = member.drafts[me.id] = member.drafts[me.id] || {};
     if (!mine[ym]) {
       const src = ((member.pkg.months[ym] || {}).marks || {})[me.id] || {};
-      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), wish: [...new Set((src.wish || []).concat(src.wishDay || []))].sort((a, b) => a - b), wishNight: (src.wishNight || []).slice(), off: (src.off || []).slice(), changed: false };
+      mine[ym] = { ng: (src.ng || []).slice(), leave: (src.leave || []).slice(), trip: (src.trip || []).slice(), wish: [...new Set((src.wish || []).concat(src.wishDay || []))].sort((a, b) => a - b), wishNight: (src.wishNight || []).slice(), off: (src.off || []).slice(), changed: false };
     }
     return mine[ym];
   }
@@ -1804,7 +1810,7 @@
     const dn = (list) => (list || []).map((d) => Number(String(d).slice(8))).filter((n) => n >= 1);
     const marks = {};
     for (const p of everyone) {
-      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).filter((c) => !c.auto).map((c) => c.date)), autoOff: dn(((md.compOff || {})[p.id] || []).filter((c) => c.auto).map((c) => c.date)) };
+      const o = { ng: dn((md.unavailable || {})[p.id]), leave: dn((md.leave || {})[p.id]), trip: dn((md.trip || {})[p.id]), wish: dn((md.wishes || {})[p.id]), wishNight: dn((md.wishNight || {})[p.id]), off: dn(((md.compOff || {})[p.id] || []).filter((c) => !c.auto).map((c) => c.date)), autoOff: dn(((md.compOff || {})[p.id] || []).filter((c) => c.auto).map((c) => c.date)) };
       for (const k of Object.keys(o)) if (!o[k].length) delete o[k];
       if (Object.keys(o).length) marks[p.id] = o;
     }
@@ -1843,7 +1849,7 @@
       apply.push(r);
       log.push('<li>' + label + ': ' + MY_MARKS.map((f) => MARKS[f].label + (r.marks[f] || []).length).join(' ') + '</li>');
     }
-    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 年 ○ 夜 代 は、届いた内容で置き換わります。よろしいですか？')) return;
+    if (apply.length && !confirm(apply.length + '件の希望を取り込みます。その職員のその月の × 年 張 ○ 夜 代 は、届いた内容で置き換わります。よろしいですか？')) return;
     const keep = { y: ui.y, m: ui.m };
     for (const r of apply) {
       const [y, m] = r.ym.split('-').map(Number);

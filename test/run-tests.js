@@ -868,6 +868,30 @@ test('対象の職員が未選択の「日勤の必要人数」は使わない�
   assert.strictEqual(R.staffSelEmpty({ mode: 'depts', depts: [] }), true);
   assert.strictEqual(R.staffSelEmpty({ mode: 'all' }), false);
 });
+test('出張: その日と前日の夜勤に入れず、休日の出張でも代休は発生しない。出勤日数には数える', () => {
+  // p0 は 12/5(土)〜12/6(日) と 12/9(水) が出張
+  const trip = { p0: ['2026-12-05', '2026-12-06', '2026-12-09'] };
+  for (const seed of [91, 92]) {
+    const input = baseInput({ trip });
+    const r = S.generate(input, { seed });
+    assert.strictEqual(r.unfilled.length, 0);
+    for (const [k, id] of Object.entries(r.assignments)) {
+      if (id !== 'p0') continue;
+      assert.ok(!/^2026-12-0[569]\|/.test(k), 'seed ' + seed + ' ' + k);
+      assert.ok(!/^2026-12-0[48]\|.*Night$/.test(k), 'seed ' + seed + ' 前日夜勤 ' + k);
+    }
+    const ps = S.personalSchedule(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+    const row = ps.rows.find((x) => x.staffId === 'p0');
+    assert.strictEqual(row.totals.trip, 3);
+    assert.deepStrictEqual(row.cells.filter((c) => c.codes.includes('trip')).map((c) => c.date), trip.p0);
+    // 出張の日は代休にしない
+    assert.ok(!(r.compOff.p0 || []).some((c) => trip.p0.includes(c.date)));
+  }
+  // 休日の出張だけでは代休は発生しない（勤務がなければ代休0）
+  const staff = makeStaff(12, (i) => (i === 0 ? { types: { weekdayNight: false, holidayDay: false, holidayNight: false } } : {}));
+  const r2 = S.generate(baseInput({ staff, trip: { p0: ['2026-12-05', '2026-12-06'] } }), { seed: 93 });
+  assert.strictEqual((r2.compOff.p0 || []).length, 0);
+});
 test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に入らない・夜勤は月2回まで）', () => {
   const staff = makeStaff(10, (i) => ({ empType: i < 3 ? 'e2' : 'e1' }));
   const sel = { mode: 'empTypes', empTypes: ['e2'] };
@@ -934,7 +958,7 @@ test('SHA-256 が標準の値と一致する（日本語を含む）', () => {
     const found = Acc.findReplies('お疲れさまです\n' + code + '\nよろしく');
     assert.strictEqual(found.length, 1);
     const r = await Acc.readReply(found[0]);
-    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], wish: [], wishNight: [20], off: [] });
+    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], trip: [], wish: [], wishNight: [20], off: [] });
     assert.ok(Acc.verifyReply(r, ph));
     assert.ok(!Acc.verifyReply(r, Acc.pinHash('s1', '0421')));
     r.core[4].ng.push(7);
