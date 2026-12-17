@@ -432,3 +432,28 @@ td.emp-blocked { background: #f1f1f1; }
 .requests td.req.leaveAM button, .requests td.req.leavePM button, .mark-leaveAM, .mark-leavePM { color: #a35a00; }
 .wc-day.leaveAM, .wc-day.leavePM, table.wish-all td.leaveAM, table.wish-all td.leavePM { background: #fdf3e6; }
 .code.c-leaveAM, .code.c-leavePM { background: #fdf3e6; color: #a35a00; }
+
+/* 希望どおりになっていない勤務 */
+a.chip { text-decoration: none; cursor: pointer; }
+a.chip.warn:hover { filter: brightness(.95); text-decoration: underline; }
+.wish-miss { margin: .6rem 0 1rem; border: 2px solid #e0a800; background: #fffbea; border-radius: 8px; padding: .4rem .8rem .6rem; }
+.wish-miss summary { font-weight: 700; color: #8a5a00; cursor: pointer; font-size: 1rem; padding: .2rem 0; }
+.wish-miss .hint { margin: .3rem 0 .5rem; }
+.wish-miss-table { border-collapse: collapse; width: 100%; background: #fff; font-size: .88rem; }
+.wish-miss-table th, .wish-miss-table td { border: 1px solid #e6dcb8; padding: .3rem .5rem; vertical-align: top; text-align: left; }
+.wish-miss-table th { background: #fff3c4; white-space: nowrap; }
+.wish-miss-table td.miss { color: #b42318; font-weight: 600; }
+.wish-miss-table td.miss small { color: #555; font-weight: 400; }
+.wish-miss-table .can { color: #1a7f37; }
+.wish-miss-table .cannot { color: #555; }
+.wish-miss-table .also-wish { color: #8a5a00; }
+.wish-miss-table .nowrap { white-space: nowrap; }
+button.linklike { background: none; border: 0; padding: 0; color: #1f5fbf; text-decoration: underline; cursor: pointer; font: inherit; }
+table.roster tr.wish-miss-row > td.date, table.roster tr.wish-miss-row > td.dow { box-shadow: inset 4px 0 0 #e0a800; background: #fff3c4; }
+table.roster tr.flash > td { animation: rowflash 1.6s ease-out; }
+@keyframes rowflash { 0%, 40% { background: #ffe58a; } 100% { background: inherit; } }
+td.pc.wish-miss, td.req.wish-miss { outline: 2px solid #d92d20; outline-offset: -2px; position: relative; }
+td.pc.wish-miss::after { content: '!'; position: absolute; top: 0; right: 1px; font-size: .62rem; font-weight: 700; color: #d92d20; line-height: 1; }
+.code.wish-miss-demo { outline: 2px solid #d92d20; outline-offset: -2px; color: #d92d20; }
+.wish-miss-note { display: block; color: #b42318; margin-top: .3rem; }
+@media print { .wish-miss { display: none; } }

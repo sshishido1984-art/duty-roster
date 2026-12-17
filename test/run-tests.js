@@ -776,6 +776,32 @@ test('夜勤希望の日の休日日勤は、希望どおりとみなさない',
   }
 });
 
+test('希望どおりでない勤務の一覧（wishReport）: 夜勤希望の未反映・○の日の夜勤入り/明け・休日日勤希望の未反映を、理由つきで出す', () => {
+  // 12/5(土)休日夜勤は p1、p0 は夜勤希望。12/9(水) p2 は○なのに夜勤入り、12/10 は明け。12/6(日) p3 は○だが休日日勤は p4
+  const input = baseInput({
+    wishNight: { p0: ['2026-12-05'] }, wishes: { p2: ['2026-12-09', '2026-12-10'], p3: ['2026-12-06'] },
+    unavailable: { p5: ['2026-12-12'] },
+    assignments: { '2026-12-05|holidayNight': 'p1', '2026-12-09|weekdayNight': 'p2', '2026-12-06|holidayDay': 'p4' },
+  });
+  const rep = S.wishReport(input);
+  const pick = (id, d) => rep.filter((w) => w.staffId === id && w.date === d).map((w) => w.problem);
+  assert.deepStrictEqual(pick('p0', '2026-12-05'), ['noNight']);
+  const w0 = rep.find((w) => w.staffId === 'p0');
+  assert.deepStrictEqual(w0.holders, [{ type: 'holidayNight', staffId: 'p1' }]);
+  assert.strictEqual(w0.swappable, true);
+  assert.deepStrictEqual(pick('p2', '2026-12-09'), ['nightIn']);
+  assert.deepStrictEqual(pick('p2', '2026-12-10'), ['ake']);
+  assert.deepStrictEqual(pick('p3', '2026-12-06'), ['noHolidayDay']);
+  // かなっている希望は出ない
+  const ok = S.wishReport(Object.assign({}, input, { assignments: { '2026-12-05|holidayNight': 'p0', '2026-12-06|holidayDay': 'p3' }, wishes: {} }));
+  assert.deepStrictEqual(ok, []);
+  // 不可日の夜勤希望は、入れられない理由を出す
+  const ng = S.wishReport(baseInput({ wishNight: { p5: ['2026-12-12'] }, unavailable: { p5: ['2026-12-12'] }, assignments: { '2026-12-12|holidayNight': 'p1' } }));
+  assert.strictEqual(ng.length, 1);
+  assert.strictEqual(ng[0].swappable, false);
+  assert.ok(ng[0].reasons.includes('不可日'), ng[0].reasons.join());
+});
+
 test('○（日勤希望）: 休日はその日の休日日勤に入り、その日に夜勤の入り・明け・代休を入れない', () => {
   // 12/6(日) p0 は日勤希望、12/9(水) p1 は日勤希望（夜勤の入り12/9・明けになる12/8入りを避ける）
   for (const seed of [75, 76, 77]) {

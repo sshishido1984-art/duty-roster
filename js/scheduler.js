@@ -980,6 +980,80 @@
     return out;
   }
 
+  /**
+   * 勤務希望（夜 = 夜勤希望、○ = 日勤希望）が、いまの勤務表でかなっていないものの一覧（表示用）。
+   * 条件の設定に関係なく、希望の印と勤務表を突き合わせて出す。
+   * 戻り値: [{staffId, date, wish:'night'|'day', problem, actual, holders:[{type, staffId}], reasons:[文], swappable}]
+   *  problem: 'noNight'（夜勤が入っていない）'noHolidayDay'（休日日勤が入っていない）
+   *           'nightIn'（○の日に夜勤の入り）'ake'（○の日が夜勤明け）'compOff'（○の日に代休）
+   */
+  function wishReport(input) {
+    const ctx = createContext(input);
+    const st = emptyState(ctx, true);
+    const given = input.assignments || {};
+    for (const slot of ctx.slots) if (given[slot.key] && ctx.staffById.has(given[slot.key])) assign(ctx, st, slot, given[slot.key]);
+    const inMonth = new Set(ctx.days.map((d) => d.date));
+    const over = (t) => !!(ctx.times[t] && ctx.times[t].overnight);
+    const md = (d) => Number(d.slice(5, 7)) + '/' + Number(d.slice(8));
+    const label = (t) => R.TYPE_LABEL[t] || t;
+    const out = [];
+    // その日のどの枠にも入れない理由（必須の条件）。1つでも入れる枠があれば、入れ替えで入れられる
+    const why = (id, slots) => {
+      const reasons = [];
+      let swappable = false;
+      for (const slot of slots) {
+        const hv = hardViolations(ctx, st, id, slot).map((x) => x.message);
+        if (!hv.length) swappable = true;
+        for (const m of hv) if (!reasons.includes(m)) reasons.push(m);
+      }
+      return { reasons: swappable ? [] : reasons, swappable };
+    };
+    for (const p of ctx.staff) {
+      if (!p.active) continue;
+      const list = st.byStaff.get(p.id) || [];
+      const dayOf = (d) => {
+        const dn = toDayNum(d);
+        const duty = list.filter((a) => a.dayNum === dn);
+        const parts = [];
+        if (list.some((a) => a.dayNum === dn - 1 && over(a.type))) parts.push('夜勤明け');
+        for (const a of duty) parts.push(label(a.type) + (over(a.type) ? '（入り）' : ''));
+        if (st.compOff.get(p.id).has(dn)) parts.push('代休');
+        if (ctx.leave.get(p.id).has(d)) parts.push('年休');
+        if (ctx.trip.get(p.id).has(d)) parts.push('出張');
+        if (ctx.half.get(p.id).has(d)) parts.push(ctx.half.get(p.id).get(d) === 'leaveAM' ? '午前休' : '午後休');
+        if (!parts.length) parts.push(ctx.regular.get(p.id)[dn - ctx.rangeStart] ? '日勤' : '休み');
+        return parts.join('・');
+      };
+      const holders = (slots) => slots.map((s) => ({ type: s.type, staffId: st.assign.get(s.key) || null }));
+      for (const d of [...ctx.wishNight.get(p.id)].sort()) {
+        if (!inMonth.has(d)) continue;
+        const dn = toDayNum(d);
+        if (list.some((a) => a.dayNum === dn && over(a.type))) continue;
+        const slots = (ctx.slotsByDate.get(d) || []).filter((s) => over(s.type));
+        const w = slots.length ? why(p.id, slots) : { reasons: ['この日は夜勤の枠がありません'], swappable: false };
+        out.push({ staffId: p.id, date: d, wish: 'night', problem: 'noNight', actual: dayOf(d), holders: holders(slots), reasons: w.reasons, swappable: w.swappable });
+      }
+      for (const d of [...ctx.wishes.get(p.id)].sort()) {
+        if (!inMonth.has(d)) continue;
+        const dn = toDayNum(d);
+        const day = ctx.days.find((x) => x.date === d);
+        const nightIn = list.find((a) => a.dayNum === dn && over(a.type));
+        const ake = list.find((a) => a.dayNum === dn - 1 && over(a.type));
+        if (nightIn) out.push({ staffId: p.id, date: d, wish: 'day', problem: 'nightIn', actual: dayOf(d), holders: [], reasons: [label(nightIn.type) + 'の入りが入っています'], swappable: true });
+        if (ake) out.push({ staffId: p.id, date: d, wish: 'day', problem: 'ake', actual: dayOf(d), holders: [], reasons: [(ake.external ? '前月の勤務表の' : md(ake.date) + 'の') + label(ake.type) + 'の明けの日です'], swappable: !ake.external });
+        if (st.compOff.get(p.id).has(dn)) out.push({ staffId: p.id, date: d, wish: 'day', problem: 'compOff', actual: dayOf(d), holders: [], reasons: ['代休が入っています'], swappable: true });
+        if (day && day.isHoliday && !nightIn) {
+          const slots = (ctx.slotsByDate.get(d) || []).filter((s) => !over(s.type));
+          if (slots.length && !list.some((a) => a.dayNum === dn && !over(a.type))) {
+            const w = why(p.id, slots);
+            out.push({ staffId: p.id, date: d, wish: 'day', problem: 'noHolidayDay', actual: dayOf(d), holders: holders(slots), reasons: w.reasons, swappable: w.swappable });
+          }
+        }
+      }
+    }
+    return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  }
+
   // ---------- 個人別勤務表 ----------
   /**
    * 職員ごと・日ごとの勤務の状態を返す（表示用）。
@@ -1027,6 +1101,6 @@
     SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, shiftCountRules, withNewYear, NEW_YEAR_OFF, effectiveSettings, shiftTimes, personalSchedule,
     ymd, ymKey, daysInMonth, addMonths, toDayNum, fromDayNum,
     classifyDay, buildDays, buildSlots, typesForDay,
-    generate, validate, candidateReasons, recomputeCompOffs, masterItemName,
+    generate, validate, candidateReasons, recomputeCompOffs, masterItemName, wishReport,
   };
 });

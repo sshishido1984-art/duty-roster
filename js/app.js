@@ -429,7 +429,8 @@
     for (const i of result.issues) if (i.key) (issuesByKey[i.key] = issuesByKey[i.key] || []).push(i);
 
     const errors = result.issues.filter((i) => i.level === 'error');
-    const wishMissN = result.issues.filter((i) => i.level === 'soft' && i.ruleId && (ruleById(i.ruleId) || {}).type === 'wishes').length;
+    const wishMiss = S.wishReport(input);
+    const wishMissN = wishMiss.length;
     const softs = result.issues.filter((i) => i.level === 'soft' && !(i.ruleId && (ruleById(i.ruleId) || {}).type === 'wishes'));
     const unfilled = result.issues.filter((i) => i.level === 'warn');
     const showCompOff = hasCompOffRule() || Object.keys(md.compOff).length > 0;
@@ -449,9 +450,10 @@
     html += '<div class="status-row">' +
       statusChip(errors.length === 0 ? 'ok' : 'error', errors.length === 0 ? '必須の条件の違反なし' : '必須の条件の違反 ' + errors.length + '件') +
       statusChip(unfilled.length === 0 ? 'ok' : 'warn', unfilled.length === 0 ? '全枠割当済み' : '未割当 ' + unfilled.length + '枠') +
-      statusChip(wishMissN === 0 ? 'ok' : 'warn', wishMissN === 0 ? '希望はすべて反映' : 'かなわなかった希望 ' + wishMissN + '件') +
+      (wishMissN === 0 ? statusChip('ok', '勤務希望はすべて反映') : '<a class="chip warn" href="#wish-miss" data-action="goto-wishmiss">希望どおりでない勤務 ' + wishMissN + '件 ▼</a>') +
       statusChip(softs.length === 0 ? 'ok' : 'soft', softs.length === 0 ? '努力目標もすべて達成' : '努力目標の未達 ' + softs.length + '件') +
       '</div>';
+    html += wishMissPanel(wishMiss, md);
 
     const akeByDate = akeMap(md);
     html += '<div class="layout-2col"><div class="table-wrap roster-wrap"><table class="roster' + (showCompOff ? ' with-compoff' : '') + '"><thead><tr><th>日付</th><th>曜</th><th>区分</th>' +
@@ -461,7 +463,7 @@
     for (const day of days) {
       const dayTypes = S.typesForDay(day, calSettings());
       const label = day.national || day.custom || (day.isHoliday ? '休日' : '');
-      html += '<tr class="' + dayClass(day) + (day.isHoliday ? ' holiday-row' : '') + '">' +
+      html += '<tr class="' + dayClass(day) + (day.isHoliday ? ' holiday-row' : '') + (wishMiss.some((w) => w.date === day.date) ? ' wish-miss-row' : '') + '" data-date="' + day.date + '">' +
         '<td class="date">' + Number(day.date.slice(8)) + '</td><td class="dow">' + day.dowLabel + '</td>' +
         '<td class="daykind">' + esc(label) + '</td>';
       for (const t of types) {
@@ -480,6 +482,37 @@
 
     html += '<aside class="side">' + renderStats(result.counts, input.priorCounts, showCompOff) + renderIssues(result.issues, md) + '</aside></div>';
     return html;
+  }
+
+  /** 勤務希望（夜・○）が勤務表でかなっていないものの一覧表（当直表タブの上に出す） */
+  const WISH_PROBLEM = {
+    noNight: '夜勤に入っていない', noHolidayDay: '休日日勤に入っていない',
+    nightIn: '夜勤の入りになっている', ake: '夜勤明けになっている', compOff: '代休になっている',
+  };
+  function wishLabel(w) {
+    return w.wish === 'night' ? '<b class="mark-wishNight">夜</b> 夜勤希望' : '<b class="mark-wish">○</b> ' + (w.problem === 'noHolidayDay' ? '休日日勤希望' : '日勤希望');
+  }
+  function wishMissPanel(list, md) {
+    if (!list.length) return '';
+    const rows = list.map((w) => {
+      const holders = w.holders.map((h) => esc(TYPE_LABEL[h.type]) + ': ' + (h.staffId ? esc(staffName(h.staffId)) + (((w.wish === 'night' ? md.wishNight : md.wishes)[h.staffId] || []).includes(w.date) ? '<small class="also-wish">（同じく希望）</small>' : '') : '<i>未割当</i>')).join('<br>');
+      let how;
+      if (w.problem === 'noNight' || w.problem === 'noHolidayDay') {
+        how = w.swappable ? '<span class="can">入れ替えれば入れられます</span>' : '<span class="cannot">入れられない理由: ' + esc(w.reasons.join('、')) + '</span>';
+      } else {
+        how = w.problem === 'nightIn' ? '<span class="can">この日の夜勤を別の人に替える</span>'
+          : w.problem === 'compOff' ? '<span class="can">代休を別の日に動かす</span>'
+          : w.swappable ? esc(w.reasons[0]) + '。<br><span class="can">前日の夜勤を別の人に替える</span>'
+          : esc(w.reasons[0]) + '。<br><span class="cannot">今月の当直表では直せません</span>';
+      }
+      return '<tr><td class="nowrap"><button type="button" class="linklike" data-action="goto-date" data-date="' + w.date + '">' + mdLabel(w.date) + '（' + S.DOW_JA[new Date(w.date + 'T00:00:00Z').getUTCDay()] + '）</button></td>' +
+        '<td class="nowrap"><b>' + esc(staffName(w.staffId)) + '</b></td><td class="nowrap">' + wishLabel(w) + '</td>' +
+        '<td class="miss">' + esc(WISH_PROBLEM[w.problem]) + '<br><small>この日: ' + esc(w.actual) + '</small></td>' +
+        '<td>' + (holders || '—') + '</td><td>' + how + '</td></tr>';
+    }).join('');
+    return '<section class="wish-miss" id="wish-miss"><details open><summary>希望どおりになっていない勤務（' + list.length + '件）</summary>' +
+      '<p class="hint">「不可日・年休・希望」タブの <b class="mark-wishNight">夜</b>（夜勤希望）と <b class="mark-wish">○</b>（日勤希望）を、いまの当直表と突き合わせた結果です。日付を押すと当直表のその日に移ります。表の中の該当する日は、黄色の帯で示します。</p>' +
+      '<div class="table-wrap"><table class="wish-miss-table"><thead><tr><th>日付</th><th>職員</th><th>希望</th><th>勤務表では</th><th>その日の担当</th><th>どうすれば</th></tr></thead><tbody>' + rows + '</tbody></table></div></details></section>';
   }
 
   /** 夜勤（日付をまたぐ勤務）の翌日 = 明けの日 → 職員IDの一覧（前月末の夜勤も含む） */
@@ -571,7 +604,7 @@
     const softs = issues.filter((i) => i.level === 'soft' && !isWish(i));
     let html = '<h2>チェック結果</h2>';
     html += errors.length === 0 ? '<p class="ok-text">必須の条件の違反はありません。</p>' : '<ul class="issues">' + errors.map(issueLine).join('') + '</ul>';
-    if (wishMiss.length) html += '<h3>かなわなかった希望（' + wishMiss.length + '件）</h3><p class="hint">同じ日に希望が重なった、夜勤は週1回までなどの必須の条件に当たった、などの理由で入れられなかった希望です。手で入れ替えるか、本人と調整してください。</p><ul class="issues soft">' + wishMiss.map(issueLine).join('') + '</ul>';
+    if (wishMiss.length) html += '<p class="hint">勤務希望がかなっていないものは、表の上の「希望どおりになっていない勤務」に出しています。</p>';
     if (softs.length) html += '<details class="soft-list"><summary>努力目標の未達（' + softs.length + '件）</summary><ul class="issues soft">' + softs.map(issueLine).join('') + '</ul></details>';
     const lastUnfilled = md.lastUnfilled || [];
     if (lastUnfilled.length) {
@@ -677,8 +710,10 @@
     const ps = personalData();
     const C = codeDefs();
     const people = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; });
+    const miss = wishMissMap(md);
     let html = '<section class="toolbar"><div class="legend">' +
       ['day', 'holidayDay', 'nightIn', 'ake', 'compOff', 'leave', 'leaveAM', 'leavePM', 'trip'].map((k) => '<span class="lg"><b class="code c-' + k + '">' + C[k].mark + '</b>' + esc(C[k].name) + (C[k].time ? ' <small>' + esc(C[k].time) + '</small>' : '') + '</span>').join('') +
+      (miss.size ? '<span class="lg"><b class="code wish-miss-demo">!</b>希望どおりでない日</span>' : '') +
       '</div><span class="spacer"></span><button type="button" class="btn" data-action="export-personal-csv">CSV出力</button><button type="button" class="btn" data-action="print-personal">印刷</button></section>' +
       '<p class="hint">夜勤は「入」の日の' + esc(C.nightIn.time) + 'から、「明」の日の' + esc(C.ake.time.replace('〜', '')) + 'までで、<b>夜勤1回＝入りと明けの2日の勤務</b>として出勤日数に数えます。休日の欄の「日」は休日日勤です。' +
       '職員は部署ごと（「部署」タブの並び順。部署未設定の人は最後）に並べています。表の下に、その日に日勤（休日日勤を含む）で出勤している人数を、全体と部署ごとに示します（夜勤の入り・明け・代休・年休の人は数えません）。部署ごとの最低人数（「部署」タブ）を設定すると「必要」の数が付き、下回る日が赤くなります。</p>' +
@@ -694,8 +729,9 @@
         const day = ps.days[i];
         if (c.codes.includes('day') || c.codes.includes('holidayDay')) dayCount[i]++;
         const nightType = TYPES.find((t) => md.assignments[c.date + '|' + t.id] === r.staffId && state.settings.shiftDefs[t.id].end <= state.settings.shiftDefs[t.id].start);
-        const title = c.codes.map((k) => (k === 'nightIn' && nightType ? nightType.label + '（入り）' : C[k].name) + (C[k].time ? ' ' + C[k].time : '')).join(' / ');
-        return '<td class="pc ' + dayClass(day) + ' ' + c.codes.map((k) => 'c-' + k).join(' ') + '" title="' + esc(title) + '">' +
+        const mi = miss.get(r.staffId + '|' + c.date);
+        const title = c.codes.map((k) => (k === 'nightIn' && nightType ? nightType.label + '（入り）' : C[k].name) + (C[k].time ? ' ' + C[k].time : '')).join(' / ') + (mi ? ' ／ ⚠ ' + mi : '');
+        return '<td class="pc ' + dayClass(day) + ' ' + c.codes.map((k) => 'c-' + k).join(' ') + (mi ? ' wish-miss' : '') + '" title="' + esc(title) + '">' +
           c.codes.filter((k) => k !== 'off').map((k) => '<span class="code c-' + k + '">' + C[k].mark + '</span>').join('') + '</td>';
       }).join('') +
         '<td class="num">' + r.totals.workDays + '</td><td class="num">' + r.totals.nightIn + '</td><td class="num">' + r.totals.holidayDay + '</td><td class="num">' + r.totals.compOff + '</td><td class="num">' + r.totals.leave + '</td><td class="num">' + r.totals.trip + '</td></tr>';
@@ -839,12 +875,24 @@
     return '';
   }
 
+  /** 「職員ID|日付」→ 希望どおりでない内容（当直表に割り当てがあるときだけ） */
+  function wishMissMap(md) {
+    const m = new Map();
+    if (!Object.keys(md.assignments || {}).length) return m;
+    for (const w of S.wishReport(buildInput())) {
+      const k = w.staffId + '|' + w.date;
+      m.set(k, (m.has(k) ? m.get(k) + '、' : '') + (w.wish === 'night' ? '夜勤希望' : '○ 日勤希望') + 'なのに' + WISH_PROBLEM[w.problem]);
+    }
+    return m;
+  }
+
   function renderRequests() {
     if (state.staff.length === 0) return emptyStaffNotice();
     const md = monthData();
     const days = S.buildDays(ui.y, ui.m, calSettings());
     const people = state.staff.filter((p) => p.active);
     const mode = ui.reqMode || 'cycle';
+    const miss = wishMissMap(md);
     const palBtn = (k, label, title) => '<button type="button" class="btn small pal' + (mode === k ? ' active' : '') + '" data-action="req-mode" data-mode="' + k + '" aria-pressed="' + (mode === k) + '" title="' + esc(title) + '">' + label + '</button>';
     let html = '<section class="toolbar req-palette"><span class="pal-label">入力する印:</span>' +
       palBtn('cycle', '順に切り替え', 'クリックするたびに ' + CYCLE.slice(1).map((k) => MARKS[k].label).join(' → ') + ' → 空欄') +
@@ -854,7 +902,8 @@
         ? 'マスをクリックするたびに ' + CYCLE.slice(1).map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b>').join(' → ') + ' → 空欄 と切り替わります。上のボタンで印を選ぶと、クリックしたマスにその印を入れます（同じ印をもう一度押すと消えます）。'
         : mode === 'clear' ? 'クリックしたマスの印を消します。' : 'クリックしたマスに <b class="mark-' + mode + '">' + MARKS[mode].label + '</b> ' + MARKS[mode].name + '（' + MARKS[mode].desc + '）を入れます。同じマスをもう一度押すと消えます。') +
       ' ' + MARK_KEYS.map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '＝' + MARKS[k].desc).join('／') +
-      '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。</p>' +
+      '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。' +
+      (miss.size ? '<b class="wish-miss-note">赤い枠のマスは、当直表で希望どおりになっていない日です（' + miss.size + '件。当直表タブに一覧があります）。</b>' : '') + '</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
       MARK_KEYS.map((k) => '<th>' + MARKS[k].label + '</th>').join('') + '</tr></thead><tbody>';
@@ -866,8 +915,9 @@
         if (v) cnt[v === 'autoOff' ? 'off' : v]++;
         const nonWork = d.isHoliday || !dows.includes(d.dow);
         const label = v === 'autoOff' ? '代' : v ? MARKS[v].label : '';
-        return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + '"><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
-          esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '')) + '">' + label + '</button></td>';
+        const mi = miss.get(p.id + '|' + d.date);
+        return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + (mi ? ' wish-miss' : '') + '"' + (mi ? ' title="' + esc('⚠ ' + mi) + '"' : '') + '><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
+          esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '') + (mi ? ' ' + mi : '')) + '">' + label + '</button></td>';
       }).join('') + MARK_KEYS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
     }
     return html + '</tbody></table></div>';
@@ -2090,6 +2140,12 @@
     switch (b.dataset.action) {
       case 'goto-staff': ui.tab = 'staff'; break;
       case 'goto-rules': ui.tab = 'rules'; break;
+      case 'goto-wishmiss': { e.preventDefault(); const el = document.getElementById('wish-miss'); if (el) { el.querySelector('details').open = true; el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } return; }
+      case 'goto-date': {
+        const tr = $view.querySelector('table.roster tr[data-date="' + b.dataset.date + '"]');
+        if (tr) { tr.scrollIntoView({ behavior: 'smooth', block: 'center' }); tr.classList.remove('flash'); void tr.offsetWidth; tr.classList.add('flash'); }
+        return;
+      }
       case 'add-sample': {
         const el = document.getElementById('sample-n');
         const n = Math.max(1, Math.min(100, Math.round(Number(el && el.value)) || 10));
