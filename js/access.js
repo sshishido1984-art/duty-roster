@@ -105,7 +105,7 @@
 
   // ---------- 職員からの希望の返送コード ----------
   const REPLY_PREFIX = 'DRW1.';
-  const MARK_FIELDS = ['ng', 'leave', 'trip', 'wish', 'wishNight', 'off'];
+  const MARK_FIELDS = ['ng', 'leave', 'leaveAM', 'leavePM', 'trip', 'wish', 'wishNight', 'off'];
   function replySig(core, ph) { return sha256Hex(JSON.stringify(core) + ':' + ph).slice(0, 16); }
   /** marks: {ng:[日], leave:[日], wish:[日]（○＝日勤希望）, wishNight:[日], off:[日]}（日 = 1〜31） */
   async function makeReply(sid, lid, ym, marks, ph, at) {

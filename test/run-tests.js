@@ -892,6 +892,23 @@ test('出張: その日と前日の夜勤に入れず、休日の出張でも代
   const r2 = S.generate(baseInput({ staff, trip: { p0: ['2026-12-05', '2026-12-06'] } }), { seed: 93 });
   assert.strictEqual((r2.compOff.p0 || []).length, 0);
 });
+test('午前休・午後休: その日に始まる勤務と明けがその日の夜勤に入れず、年休0.5日・出勤日数1日', () => {
+  const leaveAM = { p0: ['2026-12-09'] }, leavePM = { p0: ['2026-12-05'] };
+  for (const seed of [94, 95]) {
+    const input = baseInput({ leaveAM, leavePM });
+    const r = S.generate(input, { seed });
+    for (const [k, id] of Object.entries(r.assignments)) {
+      if (id !== 'p0') continue;
+      assert.ok(!/^2026-12-0[59]\|/.test(k), 'seed ' + seed + ' ' + k);
+      assert.ok(!/^2026-12-0[48]\|.*Night$/.test(k), 'seed ' + seed + ' ' + k);
+    }
+    const ps = S.personalSchedule(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+    const row = ps.rows.find((x) => x.staffId === 'p0');
+    assert.strictEqual(row.totals.leave, 1);
+    assert.ok(row.cells.find((c) => c.date === '2026-12-09').codes.includes('leaveAM'));
+    assert.ok(row.cells.find((c) => c.date === '2026-12-05').codes.includes('leavePM'));
+  }
+});
 test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に入らない・夜勤は月2回まで）', () => {
   const staff = makeStaff(10, (i) => ({ empType: i < 3 ? 'e2' : 'e1' }));
   const sel = { mode: 'empTypes', empTypes: ['e2'] };
@@ -958,7 +975,7 @@ test('SHA-256 が標準の値と一致する（日本語を含む）', () => {
     const found = Acc.findReplies('お疲れさまです\n' + code + '\nよろしく');
     assert.strictEqual(found.length, 1);
     const r = await Acc.readReply(found[0]);
-    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], trip: [], wish: [], wishNight: [20], off: [] });
+    assert.deepStrictEqual(r.marks, { ng: [3, 5], leave: [10], leaveAM: [], leavePM: [], trip: [], wish: [], wishNight: [20], off: [] });
     assert.ok(Acc.verifyReply(r, ph));
     assert.ok(!Acc.verifyReply(r, Acc.pinHash('s1', '0421')));
     r.core[4].ng.push(7);

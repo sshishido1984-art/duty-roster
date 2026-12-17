@@ -78,7 +78,7 @@
       R.createRule('restInterval', { params: { days: Math.max(1, Number(s.restDays) || 1) }, enabled: Number(s.restDays) !== 0 }),
       ...shiftCountRules(),
       R.createRule('spread', { weight: 1.5 }),
-      R.createRule('wishes', { weight: 6 }),
+      R.createRule('wishes', { weight: 50 }),
       R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true, countPostNight: true } }),
       R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30, before: 6 } }),
     ];
@@ -182,6 +182,7 @@
    *   wishDay: {staffId: [...]}  … 旧形式の日勤希望。wishes に合わせて扱う
    *   assignments: {slotKey: staffId}, locks: {slotKey: true},
    *   leave: {staffId: ['YYYY-MM-DD', ...]}  … 「休」（年休など出勤しない日）。前月・翌月分を含めてよい
+   *   leaveAM / leavePM: {staffId: ['YYYY-MM-DD', ...]} … 午前休・午後休（年休0.5日）。その日に始まる勤務と、明けがその日の夜勤に入れず、日勤人数に数えない
    *   trip: {staffId: ['YYYY-MM-DD', ...]}   … 出張。夜勤・休日日勤に入れず（前日の夜勤も）、職場の日勤人数に数えない。休日でも代休は発生しない。前月・翌月分を含めてよい
    *   compOff: {staffId: [{date, auto}]}     … 代休。auto=true は自動で入れたもの（再計算で入れ直す）。前月・翌月分は固定扱い
    *   external: [{date, type, staffId}]  … 前月・翌月の確定済み勤務
@@ -280,12 +281,14 @@
     for (let i = 0; i < rangeLen; i++) rangeDays.push(classifyDay(fromDayNum(rangeStart + i), settings));
     const leave = new Map(staff.map((p) => [p.id, new Set(((input.leave || {})[p.id]) || [])]));
     const trip = new Map(staff.map((p) => [p.id, new Set(((input.trip || {})[p.id]) || [])]));
+    // 半休: {日付: 'leaveAM'|'leavePM'}
+    const half = new Map(staff.map((p) => { const m = new Map(); for (const k of ['leaveAM', 'leavePM']) for (const d of ((input[k] || {})[p.id]) || []) m.set(d, k); return [p.id, m]; }));
     const regular = new Map(staff.map((p) => {
       const dows = Array.isArray(p.workDows) ? p.workDows : [1, 2, 3, 4, 5];
       const arr = new Uint8Array(rangeLen);
       for (let i = 0; i < rangeLen; i++) {
         const d = rangeDays[i];
-        arr[i] = !d.isHoliday && dows.includes(d.dow) && !leave.get(p.id).has(d.date) && !trip.get(p.id).has(d.date) ? 1 : 0;
+        arr[i] = !d.isHoliday && dows.includes(d.dow) && !leave.get(p.id).has(d.date) && !trip.get(p.id).has(d.date) && !half.get(p.id).has(d.date) ? 1 : 0;
       }
       return [p.id, arr];
     }));
@@ -301,7 +304,7 @@
     }
     return {
       input, settings, days, slots, slotByKey, slotsByDate, staff, staffById, unavailable, wishes, wishNight, prior, external, activeTypes,
-      first, last, rangeStart, rangeLen, rangeDays, leave, trip, regular, compOffAll, compOffFixed, times,
+      first, last, rangeStart, rangeLen, rangeDays, leave, trip, half, regular, compOffAll, compOffFixed, times,
       rules, compOffRules, hardChecks: rules.filter((r) => r.level === 'hard' && r.def.check), softChecks: rules.filter((r) => r.level === 'soft' && r.def.check),
     };
   }
@@ -469,6 +472,8 @@
     if (!p.types || !p.types[slot.type]) add('この勤務区分の対象外');
     if (ctx.unavailable.get(staffId).has(slot.date)) add('不可日');
     if (ctx.leave.get(staffId).has(slot.date)) add('年休');
+    if (ctx.half.get(staffId).has(slot.date)) add(ctx.half.get(staffId).get(slot.date) === 'leaveAM' ? '午前休' : '午後休');
+    else if (ctx.times[slot.type] && ctx.times[slot.type].overnight && ctx.half.get(staffId).has(fromDayNum(slot.dayNum + 1))) add('翌日が半休（明けの日）');
     if (ctx.trip.get(staffId).has(slot.date)) add('出張');
     else if (ctx.times[slot.type] && ctx.times[slot.type].overnight && ctx.trip.get(staffId).has(fromDayNum(slot.dayNum + 1))) add('翌日が出張（明けの日）');
     if ((st.compOff.get(staffId) || new Set()).has(slot.dayNum)) add('代休日');
@@ -979,7 +984,7 @@
   /**
    * 職員ごと・日ごとの勤務の状態を返す（表示用）。
    * 戻り値: {days, rows:[{staffId, cells:[{codes:[...], date}], totals}]}
-   *  codes の値: 'day'(日勤) 'nightIn'(夜勤入り) 'ake'(夜勤明け) 'holidayDay'(休日日勤) 'leave'(休) 'trip'(出張) 'compOff'(代休) 'off'(出勤しない日)
+   *  codes の値: 'day'(日勤) 'nightIn'(夜勤入り) 'ake'(夜勤明け) 'holidayDay'(休日日勤) 'leave'(休) 'leaveAM'(午前休) 'leavePM'(午後休) 'trip'(出張) 'compOff'(代休) 'off'(出勤しない日)
    */
   function personalSchedule(input) {
     const ctx = createContext(input);
@@ -1003,12 +1008,14 @@
         if (isOffComp) codes.push('compOff');
         else if (isLeave) codes.push('leave');
         else if (isTrip) codes.push('trip');
+        else if (ctx.half.get(p.id).has(day.date)) codes.push(ctx.half.get(p.id).get(day.date));
         const nightIn = duties.some((a) => ctx.times[a.type].overnight);
         if (regular && !ake && !isOffComp && !isLeave && (!nightIn || ctx.settings.nightStartDayWork)) codes.push('day');
         for (const a of duties) codes.push(ctx.times[a.type].overnight ? 'nightIn' : 'holidayDay');
         if (!codes.length) codes.push('off');
         for (const c of codes) if (c in totals) totals[c]++;
-        if (codes.some((c) => c === 'day' || c === 'nightIn' || c === 'ake' || c === 'holidayDay' || c === 'trip')) totals.workDays++; // 出張は出勤日に数える
+        if (codes.includes('leaveAM') || codes.includes('leavePM')) totals.leave += 0.5; // 半休は年休0.5日
+        if (codes.some((c) => c === 'day' || c === 'nightIn' || c === 'ake' || c === 'holidayDay' || c === 'trip' || c === 'leaveAM' || c === 'leavePM')) totals.workDays++; // 出張は出勤日に数える
         return { date: day.date, codes };
       });
       rows.push({ staffId: p.id, cells, totals });

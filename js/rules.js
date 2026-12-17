@@ -198,7 +198,7 @@
   function summarize(rule, h) {
     const def = get(rule.type);
     if (!def) return '（不明な条件: ' + rule.type + '）';
-    try { return def.summary(fillParams(def, rule.params), h); } catch (e) { return def.name; }
+    try { return def.summary(fillParams(def, rule.params), h, rule); } catch (e) { return def.name; }
   }
 
   // 共通の職員パラメータ
@@ -520,14 +520,14 @@
   register({
     id: 'wishes',
     name: '日勤希望（○）・夜勤希望を優先',
-    description: '「不可日・年休・希望」で ○（日勤希望: その日は日勤で働きたい）、夜（夜勤希望: その日の夜勤に入りたい）を付けた日に、できるだけ希望どおりにします。○の日は、休日なら休日日勤に入ったときに希望どおりとみなし、休日・平日とも夜勤の入り・明けと代休をできるだけ入れません。夜の日は夜勤（日をまたぐ勤務）に入ったときだけ希望どおりとみなします。',
+    description: '「不可日・年休・希望」で ○（日勤希望: その日は日勤で働きたい）、夜（夜勤希望: その日の夜勤に入りたい）を付けた日に、できるだけ希望どおりにします。○の日は、休日なら休日日勤に入ったときに希望どおりとみなし、休日・平日とも夜勤の入り・明けと代休をできるだけ入れません。夜の日は夜勤（日をまたぐ勤務）に入ったときだけ希望どおりとみなします。初期の重み（50）では、夜勤希望・休日日勤希望は回数の均等化などより優先され、必須の条件（夜勤は週1回まで など）に反しない限りほぼ必ず入ります。かなわなかった希望はチェック結果に出ます。',
     example: '',
-    levels: ['soft'], defaultLevel: 'soft', defaultWeight: 6,
+    levels: ['soft'], defaultLevel: 'soft', defaultWeight: 50,
     params: [
       { key: 'nightBonus', label: '夜勤希望（夜）の優先度', type: 'number', min: 0, max: 5, default: 1.5, help: '大きいほど夜勤希望を優先します' },
       { key: 'dayBonus', label: '日勤希望（○）の優先度', type: 'number', min: 0, max: 5, default: 1.5, help: '休日の ○ の日を休日日勤に入れる強さ。○ の日には、夜勤の入り・明けと代休もこの強さで避けます' },
     ],
-    summary: () => '日勤希望（○）・夜勤希望（夜）にできるだけ合わせる',
+    summary: (p, h, r) => '日勤希望（○）・夜勤希望（夜）に合わせる' + (r && r.weight >= 40 ? '（ほぼ必須）' : ''),
     _hit(v, id, a, p) {
       const dayB = p.dayBonus === undefined ? 1.5 : Number(p.dayBonus);
       const wd = v.wishes(id);   // ○ = 日勤希望
@@ -545,6 +545,26 @@
       return -n;
     },
     pickCost(v, id, slot, p) { return -2 * this._hit(v, id, slot, p); },
+    /** かなわなかった夜勤希望・休日日勤希望（休日の○）をお知らせする */
+    finalIssues(v, p) {
+      const out = [];
+      const inMonth = new Set(v.days.map((d) => d.date));
+      const holiday = new Set(v.days.filter((d) => d.isHoliday).map((d) => d.date));
+      for (const s of v.staffList) {
+        if (!s.active) continue;
+        const list = v.monthList(s.id);
+        for (const d of v.wishNight(s.id)) {
+          if (!inMonth.has(d) || list.some((a) => a.date === d && v.isOvernight(a.type))) continue;
+          out.push({ staffId: s.id, message: s.name + 'さんの夜勤希望（' + md(d) + '）が入っていません' });
+        }
+        for (const d of v.wishes(s.id)) {
+          if (!holiday.has(d) || !v.slotsOnDate(d).some((x) => !v.isOvernight(x.type))) continue;
+          if (list.some((a) => a.date === d && !v.isOvernight(a.type))) continue;
+          out.push({ staffId: s.id, message: s.name + 'さんの休日日勤希望（○ ' + md(d) + '）が入っていません' });
+        }
+      }
+      return out;
+    },
     /** 日勤希望の日には代休を入れない（努力目標） */
     costCompOff(v, id, date, p) { return v.wishes(id).has(date) ? (p.dayBonus === undefined ? 1.5 : Number(p.dayBonus)) * 2 : 0; },
   });

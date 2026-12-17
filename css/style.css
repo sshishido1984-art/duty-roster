@@ -427,3 +427,8 @@ td.emp-blocked { background: #f1f1f1; }
 .requests td.req.trip button, .mark-trip { color: #1f5f9e; }
 .wc-day.trip, table.wish-all td.trip { background: #e8f1fb; }
 .code.c-trip { background: #e8f1fb; color: #1f5f9e; }
+/* 午前休・午後休 */
+.requests td.req.leaveAM, .requests td.req.leavePM { background: #fdf3e6; }
+.requests td.req.leaveAM button, .requests td.req.leavePM button, .mark-leaveAM, .mark-leavePM { color: #a35a00; }
+.wc-day.leaveAM, .wc-day.leavePM, table.wish-all td.leaveAM, table.wish-all td.leavePM { background: #fdf3e6; }
+.code.c-leaveAM, .code.c-leavePM { background: #fdf3e6; color: #a35a00; }
