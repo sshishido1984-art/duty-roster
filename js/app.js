@@ -1659,7 +1659,7 @@
     return '<section class="toolbar req-palette"><span class="pal-label">入力する印:</span>' + palBtn('cycle', '順に切り替え') +
       MY_MARKS.map((k) => palBtn(k, '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name)).join('') + palBtn('clear', '消す') + '</section>';
   }
-  function wishCalendar(days, getMark, editable) {
+  function wishCalendar(days, getMark, editable, alerts) {
     const mode = ui.reqMode && (MY_MARKS.includes(ui.reqMode) || ui.reqMode === 'clear') ? ui.reqMode : 'cycle';
     let html = '';
     if (editable) {
@@ -1675,8 +1675,9 @@
       if (v) cnt[v === 'autoOff' ? 'off' : v]++;
       const label = v === 'autoOff' || v === 'off' ? '代' : v ? MARKS[v].label : '';
       const cls = (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + ' ' + v;
-      html += '<button type="button" class="wc-day ' + cls + '"' + (editable ? ' data-action="my-req" data-date="' + d.date + '"' : ' disabled') +
-        ' aria-label="' + esc(Number(d.date.slice(5, 7)) + '月' + Number(d.date.slice(8)) + '日 ' + (v ? (v === 'autoOff' || v === 'off' ? '代休' : MARKS[v].name) : '')) + '">' +
+      const al = alerts && alerts.get(d.date);
+      html += '<button type="button" class="wc-day ' + cls + (al ? ' alert' : '') + '"' + (editable ? ' data-action="my-req" data-date="' + d.date + '"' : ' disabled') + (al ? ' title="' + esc('⚠ ' + al.join('／')) + '"' : '') +
+        ' aria-label="' + esc(Number(d.date.slice(5, 7)) + '月' + Number(d.date.slice(8)) + '日 ' + (v ? (v === 'autoOff' || v === 'off' ? '代休' : MARKS[v].name) : '') + (al ? ' 注意: ' + al.join('／') : '')) + '">' +
         '<span class="wc-num">' + Number(d.date.slice(8)) + '</span>' + (d.name ? '<span class="wc-hol">' + esc(d.name) + '</span>' : '') + '<span class="wc-mark mark-' + v + '">' + label + '</span></button>';
     }
     html += '</div></div><p class="wc-count">' + MY_MARKS.map((k) => MARKS[k].label + ' ' + cnt[k]).join('　') + '</p>';
@@ -1708,12 +1709,39 @@
   }
 
   // --- 管理者の端末に職員がログインしたとき ---
+  /**
+   * 職員が自分の希望を入れたときに知らせること: {日付: [文]}
+   *  ・自分の代休の日に、必須の条件（日勤の必要人数・KPなど）の違反がある
+   *  ・自分が数えられる「日勤の必要人数」（部署・KPなど）が足りない日
+   */
+  function staffAlerts(id) {
+    const me = staffById(id);
+    const out = new Map();
+    if (!me) return out;
+    const add = (date, msg) => { if (!date || !date.startsWith(ym())) return; if (!out.has(date)) out.set(date, []); if (!out.get(date).includes(msg)) out.get(date).push(msg); };
+    for (const i of S.validate(buildInput()).issues) {
+      if (i.level !== 'error') continue;
+      if (i.staffId === id && i.compOffDate) { add(i.compOffDate, 'あなたの' + i.message); continue; }
+      const r = i.ruleId && ruleById(i.ruleId);
+      if (r && r.type === 'dayStaffMin' && i.date && R.matchStaff(R.fillParams(R.get('dayStaffMin'), r.params).staff, me)) add(i.date, i.message);
+    }
+    return out;
+  }
+  function staffAlertBox(alerts) {
+    if (!alerts.size) return '';
+    return '<div class="staff-alert"><b>⚠ 日勤の人数が足りなくなる日があります（' + alerts.size + '日）</b>' +
+      '<ul>' + [...alerts.entries()].sort().map(([d, msgs]) => '<li>' + msgs.map(esc).join('／') + '</li>').join('') + '</ul>' +
+      '<small>代休・年休などの日を見直すか、管理者に相談してください。カレンダーの赤い枠の日です。</small></div>';
+  }
+
   function renderMyRequests() {
     const md = monthData();
     const id = session.staffId;
+    const alerts = staffAlerts(id);
     return '<section class="card wide"><h2>' + esc(staffName(id)) + ' さんの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">月は画面上の ‹ › で切り替えます。入れた印はすぐに保存され、管理者が勤務表を作るときに使われます。<b>代休は「代」で、取りたい日を自分で選びます</b>（休日勤務などで発生した日数まで）。' + compOffBalanceText(session.staffId) + '</p>' +
-      wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true) + '</section>' +
+      staffAlertBox(alerts) +
+      wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true, alerts) + '</section>' +
       '<section class="card wide"><h2>みんなの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">勤務の調整・交渉のための一覧です。<b>あなたの行（色付き）は、上のカレンダーと同じように押して印を入れられます</b>（上の「入力する印」で選んだ印が入ります）。ほかの人の行は閲覧のみです。</p>' +
       allWishesTable(calDays(ui.y, ui.m), state.staff.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name, d: p.dept || '' })), (sid, date) => markOf(md, sid, date), id, state.departments, true) + '</section>';
@@ -2050,6 +2078,7 @@
         setMark(md, session.staffId, b.dataset.date, nextMyMark(cur === 'autoOff' ? '' : cur));
         if (hasCompOffRule()) refreshCompOff();
         save(); render();
+        { const al = staffAlerts(session.staffId).get(b.dataset.date); if (al) toast('⚠ ' + al[0]); }
         return true;
       }
       case 'member-tab': ui.mtab = b.dataset.tab2; render(); return true;

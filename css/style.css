@@ -488,3 +488,8 @@ table.wish-all td.editable { padding: 0; }
 table.wish-all .wa-btn { width: 100%; min-height: 1.9rem; border: 0; background: transparent; cursor: pointer; font: inherit; padding: 0; }
 table.wish-all .wa-btn:hover { background: rgba(31, 95, 191, .12); }
 table.wish-all .wa-btn:focus-visible { outline: 2px solid #1f5fbf; outline-offset: -2px; }
+
+/* 職員の希望入力: 日勤の人数が足りなくなる日 */
+.staff-alert { border: 2px solid #d92d20; background: #fff1f0; border-radius: 8px; padding: .5rem .8rem; margin: .5rem 0 .8rem; color: #7a1a12; font-size: .88rem; }
+.staff-alert ul { margin: .3rem 0 .3rem 1.1rem; padding: 0; }
+.wc-day.alert { outline: 3px solid #d92d20; outline-offset: -3px; }

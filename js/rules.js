@@ -896,7 +896,7 @@
     },
     penalty(v, p) { return this._shortDays(v, p).reduce((a, x) => a + (p.min - x.n), 0); },
     finalIssues(v, p) {
-      return this._shortDays(v, p).map((x) => ({ message: md(x.day.date) + '（' + x.day.dowLabel + '）の日勤（' + describeStaff(p.staff, v) + '）が' + x.n + '人（必要' + p.min + '人）' }));
+      return this._shortDays(v, p).map((x) => ({ date: x.day.date, message: md(x.day.date) + '（' + x.day.dowLabel + '）の日勤（' + describeStaff(p.staff, v) + '）が' + x.n + '人（必要' + p.min + '人）' }));
     },
   });
 

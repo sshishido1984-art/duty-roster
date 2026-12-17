@@ -909,7 +909,7 @@
       if (id) assign(ctx, st, slot, id);
     }
     const issues = [];
-    const push = (key, staffId, level, x) => issues.push({ key, staffId, level, message: x.message, ruleId: x.ruleId || null, ruleName: x.ruleName || '基本' });
+    const push = (key, staffId, level, x) => issues.push({ key, staffId, level, message: x.message, ruleId: x.ruleId || null, ruleName: x.ruleName || '基本', date: x.date || null });
     const softForValidate = ctx.softChecks.filter((r) => r.def.checkInValidate !== false);
     const hardForValidate = ctx.hardChecks.filter((r) => r.def.checkInValidate !== false);
     for (const slot of ctx.slots) {
@@ -925,7 +925,7 @@
     for (const r of ctx.rules) {
       if (!r.def.finalIssues) continue;
       for (const f of r.def.finalIssues(vAll, r.params) || []) {
-        push(f.key || null, f.staffId || null, f.level === 'soft' || r.level !== 'hard' ? 'soft' : 'error', { message: f.message, ruleId: r.id, ruleName: r.name });
+        push(f.key || null, f.staffId || null, f.level === 'soft' || r.level !== 'hard' ? 'soft' : 'error', { message: f.message, ruleId: r.id, ruleName: r.name, date: f.date });
       }
     }
     // 代休のチェック
