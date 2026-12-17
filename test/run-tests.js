@@ -838,6 +838,24 @@ test('発生した日数より多く代休を入れると注意が出る', () =>
 });
 
 console.log('雇用区分');
+test('雇用区分マスタで「入れない」にした勤務には、その区分の職員を入れない（嘱託職員は夜勤・休日日勤なし）', () => {
+  const staff = makeStaff(14, (i) => ({ empType: i < 2 ? 'e2' : 'e1' }));
+  const empTypes = [{ id: 'e1', name: '正職員' }, { id: 'e2', name: '嘱託職員', types: { weekdayNight: false, holidayDay: false, holidayNight: false } }];
+  const input = baseInput({ staff, empTypes });
+  const r = S.generate(input, { seed: 82 });
+  assert.strictEqual(r.unfilled.length, 0);
+  for (const [k, id] of Object.entries(r.assignments)) assert.ok(!['p0', 'p1'].includes(id), k + ' ' + id);
+  // 区分に types がなければ、これまでどおり職員の設定だけで決まる
+  const r2 = S.generate(baseInput({ staff, empTypes: [{ id: 'e1', name: '正職員' }, { id: 'e2', name: '嘱託職員' }] }), { seed: 82 });
+  assert.ok(Object.values(r2.assignments).some((id) => id === 'p0' || id === 'p1'));
+});
+test('マスタの項目で「入れない」にした勤務には、その項目を持つ職員を入れない', () => {
+  const staff = makeStaff(14, (i) => ({ attrs: i < 2 ? { mw: ['nn'] } : {} }));
+  const masters = [{ id: 'mw', name: '勤務形態', items: [{ id: 'nn', name: '夜勤なし', types: { weekdayNight: false, holidayNight: false } }] }];
+  const r = S.generate(baseInput({ staff, masters }), { seed: 83 });
+  assert.strictEqual(r.unfilled.length, 0);
+  for (const [k, id] of Object.entries(r.assignments)) if (['p0', 'p1'].includes(id)) assert.ok(k.endsWith('holidayDay'), k + ' ' + id);
+});
 test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に入らない・夜勤は月2回まで）', () => {
   const staff = makeStaff(10, (i) => ({ empType: i < 3 ? 'e2' : 'e1' }));
   const sel = { mode: 'empTypes', empTypes: ['e2'] };

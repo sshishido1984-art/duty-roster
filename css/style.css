@@ -421,3 +421,4 @@ details.mpick[open] > summary::after { content: '▴'; }
 details.mpick .muted { color: #999; }
 details.mpick .mpick-list { display: grid; gap: 2px; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line, #ccc); border-radius: 6px; background: #fff; }
 details.mpick .mpick-list label { white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+td.emp-blocked { background: #f1f1f1; }

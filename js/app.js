@@ -69,8 +69,10 @@
       id: String(d.id), name: String(d.name || ''),
       // 区分の既定の出勤曜日（null = 指定なし）。旧データでは正職員・正規職員だけ月〜金にする
       workDows: Array.isArray(d.workDows) ? d.workDows.map(Number) : d.workDows === null ? null : defaultEmpDows(String(d.name || '')),
+      // 区分として入れる勤務（false = この区分の職員は入れない）。未設定の旧データは、正職員だけ入れる
+      types: Object.assign(defaultEmpTypes(String(d.name || '')), d.types && typeof d.types === 'object' ? d.types : {}),
     })) : [];
-    st.masters = Array.isArray(obj.masters) ? obj.masters.filter((m) => m && m.id).map((m) => ({ id: String(m.id), name: String(m.name || ''), multi: !!m.multi, items: Array.isArray(m.items) ? m.items.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [] })) : [];
+    st.masters = Array.isArray(obj.masters) ? obj.masters.filter((m) => m && m.id).map((m) => ({ id: String(m.id), name: String(m.name || ''), multi: !!m.multi, items: Array.isArray(m.items) ? m.items.filter((d) => d && d.id).map((d) => Object.assign({ id: String(d.id), name: String(d.name || '') }, d.types && typeof d.types === 'object' ? { types: Object.assign({}, d.types) } : {})) : [] })) : [];
     st.departments = Array.isArray(obj.departments) ? obj.departments.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [];
     // 旧版（条件の仕組みがない版）は、勤務間隔などの設定から条件を作る
     st.rules = Array.isArray(obj.rules) ? obj.rules : S.defaultRules(st.settings);
@@ -178,12 +180,14 @@
   function empTypeName(id) { const d = empTypeById(id); return d ? d.name : '（削除済みの区分）'; }
   /** 区分名から既定の出勤曜日を決める: 全職員 月〜金、正職員・正規職員だけ土日祝も */
   function isRegularEmp(name) { return /^正(規)?職員$/.test(String(name || '').trim()); }
+  /** 区分の既定の「入れる勤務」: 正職員（正規職員）だけ夜勤・休日日勤に入れる */
+  function defaultEmpTypes(name) { const ok = isRegularEmp(name); return Object.fromEntries(S.SHIFT_TYPES.map((t) => [t.id, ok])); }
   function defaultEmpDows(name) { return isRegularEmp(name) ? ALL_WORK_DOWS.slice() : DEFAULT_WORK_DOWS.slice(); }
   function findOrAddEmpType(name) {
     const n = String(name || '').trim();
     if (!n) return '';
     let d = state.empTypes.find((x) => x.name === n);
-    if (!d) { d = { id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n, workDows: defaultEmpDows(n) }; state.empTypes.push(d); }
+    if (!d) { d = { id: 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n, workDows: defaultEmpDows(n), types: defaultEmpTypes(n) }; state.empTypes.push(d); }
     return d.id;
   }
   /** 職員に、雇用区分の既定の出勤曜日を当てはめる（区分に指定がなければ何もしない） */
@@ -1130,7 +1134,11 @@
       const dows = p.workDows || DEFAULT_WORK_DOWS;
       html += '<tr' + (p.active ? '' : ' class="inactive"') + '>' +
         '<td><input type="text" value="' + esc(p.name) + '" data-field="name" data-staff="' + esc(p.id) + '" aria-label="名前"></td>' +
-        TYPES.map((t) => '<td class="center"><input type="checkbox" data-field="type" data-type="' + t.id + '" data-staff="' + esc(p.id) + '"' + (p.types[t.id] ? ' checked' : '') + ' aria-label="' + esc(t.label) + '"></td>').join('') +
+        TYPES.map((t) => {
+          const why = typeBlockedBy(p, t.id);
+          if (why) return '<td class="center emp-blocked" title="' + esc(why) + 'は' + esc(t.label) + 'に入れません（設定を変えるときは、' + (why.startsWith('雇用区分') ? 'この上の「雇用区分」' : '「マスタ」タブ') + 'で）"><input type="checkbox" disabled aria-label="' + esc(t.label) + '（' + esc(why) + 'で不可）"></td>';
+          return '<td class="center"><input type="checkbox" data-field="type" data-type="' + t.id + '" data-staff="' + esc(p.id) + '"' + (p.types[t.id] ? ' checked' : '') + ' aria-label="' + esc(t.label) + '"></td>';
+        }).join('') +
         '<td>' + dutyPresetSelect(p) + '</td>' +
         '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.nightMax ?? '') + '" data-field="nightMax" data-staff="' + esc(p.id) + '" aria-label="夜勤の月上限"></td>' +
         '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.maxPerMonth ?? '') + '" data-field="max" data-staff="' + esc(p.id) + '" aria-label="月上限"></td>' +
@@ -1209,8 +1217,10 @@
       '<button type="button" class="btn small" data-action="preset-emptype">よく使う区分（' + EMP_PRESET.join('・') + '）を入れる</button></div>';
     if (list.length) {
       html += '<p class="hint"><b>出勤曜日の既定</b>: チェックした曜日が、その区分を選んだ職員の出勤曜日に自動で入ります（既定: 正職員は月〜金＋土日祝、それ以外の区分は月〜金）。何もチェックしなければ「指定なし」で、職員ごとに設定します。既定を変えたら「この区分の職員に反映」で、登録済みの職員にもまとめて反映できます。</p>' +
-        '<table class="depts emptypes"><thead><tr><th>区分名</th><th>出勤曜日の既定</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
+        '<p class="hint"><b>入れる勤務</b>: チェックを外した勤務には、その区分の職員を割り当てません（職員ごとの設定より優先）。既定は、正職員（正規職員）だけ夜勤・休日日勤に入れ、それ以外の区分は入れません。</p>' +
+        '<table class="depts emptypes"><thead><tr><th>区分名</th><th>入れる勤務</th><th>出勤曜日の既定</th><th>職員</th><th></th></tr></thead><tbody>' + list.map((d, i) =>
         '<tr><td><input type="text" value="' + esc(d.name) + '" data-emp-field="name" data-emp="' + esc(d.id) + '" aria-label="区分名"></td>' +
+        '<td class="nowrap">' + TYPES.filter((t) => state.settings.enabledTypes[t.id]).map((t) => '<label class="check-inline"><input type="checkbox" data-emp-field="type" data-type="' + t.id + '" data-emp="' + esc(d.id) + '"' + (!d.types || d.types[t.id] !== false ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') + '</td>' +
         '<td class="nowrap dows">' + DOW_ORDER.map((w) => '<label title="' + (w === 7 ? '祝日・施設の休日' : DOW[w] + '曜') + '"><input type="checkbox" data-emp-field="dow" data-dow="' + w + '" data-emp="' + esc(d.id) + '"' + ((d.workDows || []).includes(w) ? ' checked' : '') + '>' + dowLabel(w) + '</label>').join('') +
           (Array.isArray(d.workDows) && d.workDows.length ? '' : ' <small class="hint">指定なし</small>') + '</td>' +
         '<td class="num">' + count(d.id) + '名' + (count(d.id) && Array.isArray(d.workDows) && d.workDows.length ? ' <button type="button" class="btn small" data-action="apply-emp-dows" data-emp="' + esc(d.id) + '">この区分の職員に反映</button>' : '') + '</td>' +
@@ -1223,6 +1233,13 @@
 
   // ---------------- マスタ（施設で自由に作る分類） ----------------
   const newMid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  /** その職員がこの勤務に入れない理由（雇用区分やマスタの項目で「入れない」になっているとき）。なければ '' */
+  function typeBlockedBy(p, type) {
+    const et = empTypeById(p.empType);
+    if (et && et.types && et.types[type] === false) return '雇用区分「' + et.name + '」';
+    for (const m of state.masters || []) for (const it of m.items) if (it.types && it.types[type] === false && ((p.attrs || {})[m.id] || []).includes(it.id)) return m.name + '「' + it.name + '」';
+    return '';
+  }
   function masterById(id) { return (state.masters || []).find((m) => m.id === id); }
   function splitLines(t) { return [...new Set(String(t || '').split(/[\n、,，]+/).map((x) => x.trim()).filter(Boolean))]; }
   /** 職員の行で、そのマスタの項目を選ぶ部品（1つだけ: 選択欄／複数: チェック） */
@@ -1242,7 +1259,7 @@
   function renderMasters() {
     const ms = state.masters;
     let html = '<section class="card wide"><h2>マスタを作る</h2>' +
-      '<p class="hint">部署・雇用区分のほかに、施設で使う分類（マスタ）を自由に作れます。例: 「資格」（細胞検査士・認定輸血検査技師…）、「経験」（新人・2年目・中堅…）、「担当」（切り出し・細胞診…）。' +
+      '<p class="hint">部署・雇用区分のほかに、施設で使う分類（マスタ）を自由に作れます。項目ごとに<b>入れる勤務</b>も決められ、チェックを外した勤務には、その項目を持つ職員を入れません（例: 「勤務形態」マスタの「夜勤なし」で夜勤を外す）。例: 「資格」（細胞検査士・認定輸血検査技師…）、「経験」（新人・2年目・中堅…）、「担当」（切り出し・細胞診…）。' +
       '作ったマスタは「職員」タブに列として出るので、職員ごとに選びます。「条件」の「対象の職員」で<b>マスタの項目を選ぶ</b>にすると、条件に使えます（例: 細胞検査士を平日の日勤に1人以上／新人は休日夜勤に入れない）。</p>' +
       '<div class="master-new"><label>マスタの名前 <input type="text" id="new-master-name" placeholder="例: 資格"></label>' +
       '<label>項目（1行に1つ。あとから追加もできます）<textarea id="new-master-items" rows="3" placeholder="例）&#10;細胞検査士&#10;認定輸血検査技師"></textarea></label>' +
@@ -1257,8 +1274,9 @@
         '<button type="button" class="btn small ghost" data-action="master-move" data-dir="1" data-master="' + esc(m.id) + '"' + (mi === ms.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
         '<button type="button" class="btn small danger" data-action="master-delete" data-master="' + esc(m.id) + '">このマスタを削除</button></div>';
       if (m.items.length) {
-        html += '<table class="depts"><thead><tr><th>項目</th><th>職員</th><th></th></tr></thead><tbody>' + m.items.map((it, i) =>
+        html += '<table class="depts"><thead><tr><th>項目</th><th>入れる勤務 <small>（外すと、この項目の職員は入れない）</small></th><th>職員</th><th></th></tr></thead><tbody>' + m.items.map((it, i) =>
           '<tr><td><input type="text" value="' + esc(it.name) + '" data-master-field="item" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '" aria-label="項目名"></td>' +
+          '<td class="nowrap">' + TYPES.filter((t) => state.settings.enabledTypes[t.id]).map((t) => '<label class="check-inline"><input type="checkbox" data-master-field="itemType" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '" data-type="' + t.id + '"' + (!it.types || it.types[t.id] !== false ? ' checked' : '') + '> ' + esc(t.label) + '</label>').join('') + '</td>' +
           '<td class="num">' + used(it) + '名</td>' +
           '<td class="nowrap"><button type="button" class="btn small ghost" data-action="item-move" data-dir="-1" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
           '<button type="button" class="btn small ghost" data-action="item-move" data-dir="1" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '"' + (i === m.items.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
@@ -2338,6 +2356,11 @@
     }
     if (el.dataset.empField) {
       const d = empTypeById(el.dataset.emp);
+      if (d && el.dataset.empField === 'type') {
+        d.types = Object.assign(defaultEmpTypes(d.name), d.types || {}, { [el.dataset.type]: el.checked });
+        afterRulesChanged(); render();
+        return;
+      }
       if (d && el.dataset.empField === 'dow') {
         const set = new Set(d.workDows || []);
         const w = Number(el.dataset.dow);
@@ -2358,6 +2381,15 @@
         if (!m.multi) for (const p of state.staff) if (p.attrs && (p.attrs[m.id] || []).length > 1) p.attrs[m.id] = p.attrs[m.id].slice(0, 1);
       }
       if (f === 'item') { const it = m.items.find((x) => x.id === el.dataset.item); if (it && el.value.trim()) it.name = el.value.trim(); }
+      if (f === 'itemType') {
+        const it = m.items.find((x) => x.id === el.dataset.item);
+        if (it) {
+          it.types = Object.assign({}, it.types, { [el.dataset.type]: el.checked });
+          if (Object.values(it.types).every(Boolean)) delete it.types;
+          afterRulesChanged(); render();
+          return;
+        }
+      }
       save(); render();
       return;
     }

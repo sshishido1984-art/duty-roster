@@ -237,7 +237,21 @@
     const slotByKey = new Map(slots.map((s) => [s.key, s]));
     const slotsByDate = new Map();
     for (const s of slots) { if (!slotsByDate.has(s.date)) slotsByDate.set(s.date, []); slotsByDate.get(s.date).push(s); }
-    const staff = (input.staff || []).map((p) => Object.assign({ tags: [] }, p));
+    // 雇用区分マスタで「入れない」にした勤務は、その区分の職員には割り当てない（職員ごとの設定より優先）
+    // マスタの項目（施設で作ったもの）でも同じ。項目に「入れない」勤務があれば、その項目を持つ職員は入れない
+    const empById = new Map((input.empTypes || []).map((d) => [d.id, d]));
+    const staff = (input.staff || []).map((p) => {
+      const q = Object.assign({ tags: [] }, p);
+      const blocks = [];
+      const et = p.empType && empById.get(p.empType);
+      if (et && et.types) blocks.push(et.types);
+      for (const m of input.masters || []) {
+        const mine = (p.attrs && p.attrs[m.id]) || [];
+        for (const it of m.items || []) if (it.types && mine.includes(it.id)) blocks.push(it.types);
+      }
+      if (blocks.length && p.types) q.types = Object.fromEntries(Object.entries(p.types).map(([t, ok]) => [t, !!ok && blocks.every((b) => b[t] !== false)]));
+      return q;
+    });
     const staffById = new Map(staff.map((p) => [p.id, p]));
     const toSet = (obj, id) => new Set((obj && obj[id]) || []);
     const unavailable = new Map(staff.map((p) => [p.id, toSet(input.unavailable, p.id)]));
