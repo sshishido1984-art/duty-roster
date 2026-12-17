@@ -856,6 +856,18 @@ test('マスタの項目で「入れない」にした勤務には、その項�
   assert.strictEqual(r.unfilled.length, 0);
   for (const [k, id] of Object.entries(r.assignments)) if (['p0', 'p1'].includes(id)) assert.ok(k.endsWith('holidayDay'), k + ' ' + id);
 });
+test('対象の職員が未選択の「日勤の必要人数」は使わない（毎日「不足」と出さない）', () => {
+  const input = deptInput([
+    ['dayStaffMin', { params: { staff: { mode: 'depts', depts: [] }, min: 1 } }],
+    ['dayStaffMin', { params: { staff: { mode: 'staff', ids: [] }, min: 1 } }],
+  ]);
+  const r = S.generate(input, { seed: 84 });
+  assert.strictEqual(r.unfilled.length, 0);
+  const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  assert.deepStrictEqual(v.issues.filter((i) => /未選択/.test(i.message)).map((i) => i.message), []);
+  assert.strictEqual(R.staffSelEmpty({ mode: 'depts', depts: [] }), true);
+  assert.strictEqual(R.staffSelEmpty({ mode: 'all' }), false);
+});
 test('雇用区分で条件を付けられる（嘱託職員は休日夜勤に入らない・夜勤は月2回まで）', () => {
   const staff = makeStaff(10, (i) => ({ empType: i < 3 ? 'e2' : 'e1' }));
   const sel = { mode: 'empTypes', empTypes: ['e2'] };

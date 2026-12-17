@@ -54,6 +54,12 @@
     }
     return true;
   }
+  /** 対象の職員を選ぶ欄が空（部署・職員・項目などを1つも選んでいない）か。空の条件は「まだ設定中」とみなして使わない */
+  function staffSelEmpty(sel) {
+    if (!sel || !sel.mode || sel.mode === 'all' || sel.mode === 'notTags') return false;
+    const key = { tags: 'tags', staff: 'ids', depts: 'depts', deptLeaders: 'depts', empTypes: 'empTypes', master: 'items' }[sel.mode];
+    return !!key && !(sel[key] || []).length;
+  }
   /** 勤務区分の絞り込み（空配列 = すべて） */
   function matchType(types, type) {
     return !types || types.length === 0 || types.includes(type);
@@ -420,7 +426,7 @@
     summary: (p, h) => (describeDays(p.dayFilter) || '毎日') + 'の' + describeTypes(p.types) + 'の担当者に、' + describeStaff(p.staff, h) + 'を' + p.min + '人以上含める',
     _daySlots(v, date, p) { return v.slotsOnDate(date).filter((s) => matchType(p.types, s.type) && matchDay(p.dayFilter, s.day)); },
     check(v, id, slot, p) {
-      if (!matchType(p.types, slot.type) || !matchDay(p.dayFilter, slot.day)) return [];
+      if (staffSelEmpty(p.staff) || !matchType(p.types, slot.type) || !matchDay(p.dayFilter, slot.day)) return [];
       let matched = matchStaff(p.staff, v.staff(id)) ? 1 : 0, open = 0;
       for (const s of this._daySlots(v, slot.date, p)) {
         if (s.key === slot.key) continue;
@@ -432,6 +438,7 @@
     },
     _shortDays(v, p) {
       const out = [];
+      if (staffSelEmpty(p.staff)) return out; // 対象が未選択の条件は使わない
       for (const day of v.days) {
         const slots = this._daySlots(v, day.date, p);
         if (!slots.length) continue;
@@ -829,6 +836,7 @@
     },
     _short(v, p, dn, id) {
       // id がその日の日勤から抜けたときに不足するか（もともと日勤でなければ影響なし）
+      if (staffSelEmpty(p.staff)) return false;
       if (dn < v.monthFirst || dn > v.monthLast) return false;
       if (!matchDay(p.dayFilter, v.dayInfo(v.dateOf(dn)))) return false;
       if (!v.onDayShift(id, dn)) return false;
@@ -849,6 +857,7 @@
     },
     _shortDays(v, p) {
       const out = [];
+      if (staffSelEmpty(p.staff)) return out; // 対象が未選択の条件は使わない
       for (const day of v.days) {
         if (!matchDay(p.dayFilter, day)) continue;
         const n = this._present(v, p, v.dayNum(day.date), null);
@@ -871,6 +880,6 @@
   return {
     SHIFT_TYPES, TYPE_IDS, TYPE_LABEL, DOW_JA,
     setTypeLabels, register, get, list, createRule, fillParams, ruleName, summarize,
-    matchStaff, matchType, matchDay, matchDates, describeStaff, describeTypes, describeDays, unmetCompOffCredits,
+    matchStaff, staffSelEmpty, matchType, matchDay, matchDates, describeStaff, describeTypes, describeDays, unmetCompOffCredits,
   };
 });

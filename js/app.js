@@ -19,7 +19,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 10, settings, departments: [], empTypes: [], masters: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
+    return { version: 11, settings, departments: [], empTypes: [], masters: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
   }
   function defaultAuth() { return { enabled: false, adminSalt: '', adminHash: '' };
   }
@@ -140,7 +140,11 @@
         r.params.staff = { mode: 'deptLeaders', depts: [sf.dept], tags: [], ids: [] };
       }
     }
-    st.version = 10;
+    // 版11: 以前の「欠かせない職員」で職員を選ばずに残った空の条件を消す（誰も当てはまらず、毎日「不足」と出ていた）
+    if (Array.isArray(obj.rules) && (obj.version || 1) < 11) {
+      st.rules = st.rules.filter((r) => !(r.type === 'dayStaffMin' && r.params && r.params.staff && r.params.staff.mode === 'staff' && 'dept' in r.params.staff && !(r.params.staff.ids || []).length));
+    }
+    st.version = 11;
     return st;
   }
 
@@ -700,7 +704,7 @@
   function deptCountRows(ps) {
     const people = ps.rows.filter((r) => { const p = staffById(r.staffId); return p && p.active; });
     const working = (row, i) => row.cells[i].codes.some((c) => c === 'day' || c === 'holidayDay');
-    const minRules = state.rules.filter((r) => r.enabled !== false && r.type === 'dayStaffMin').map((r) => ({ r, p: R.fillParams(R.get('dayStaffMin'), r.params) }));
+    const minRules = state.rules.filter((r) => r.enabled !== false && r.type === 'dayStaffMin').map((r) => ({ r, p: R.fillParams(R.get('dayStaffMin'), r.params) })).filter((x) => !R.staffSelEmpty(x.p.staff)); // 対象が未選択の条件は出さない
     const single = (x, id) => x.p.staff.mode === 'depts' && (x.p.staff.depts || []).length === 1 && x.p.staff.depts[0] === id;
     const out = [];
     const make = (label, title, members, rules, kind) => {
@@ -914,7 +918,8 @@
     return '<article class="rule-card' + (enabled ? '' : ' disabled') + '">' +
       '<label class="switch" title="この条件を使う"><input type="checkbox" data-action="rule-toggle" data-rule="' + esc(r.id) + '"' + (enabled ? ' checked' : '') + '><span></span></label>' +
       '<div class="rule-body"><div class="rule-head">' + levelBadge + '<b>' + esc(R.ruleName(r)) + '</b>' +
-      (enabled && nIssues ? '<span class="badge issue">今月 ' + nIssues + '件</span>' : '') + '</div>' +
+      (enabled && nIssues ? '<span class="badge issue">今月 ' + nIssues + '件</span>' : '') +
+      (enabled && r.params && r.params.staff && R.staffSelEmpty(r.params.staff) ? '<span class="badge issue" title="対象の職員（部署・職員・項目など）を選ぶまで、この条件は使われません">対象が未選択のため使われていません</span>' : '') + '</div>' +
       '<p class="rule-summary">' + esc(R.summarize(r, H_NAMES)) + '</p>' + (r.memo ? '<p class="rule-memo">' + esc(r.memo) + '</p>' : '') + '</div>' +
       '<div class="rule-actions">' +
       '<button type="button" class="btn small" data-action="rule-edit" data-rule="' + esc(r.id) + '">編集</button>' +
@@ -1364,9 +1369,10 @@
           units.map((r) => {
             const p = R.fillParams(R.get('dayStaffMin'), r.params);
             const sel = p.staff.depts || [];
-            return '<tr' + (r.enabled === false ? ' class="inactive"' : '') + '><td class="center"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="enabled"' + (r.enabled !== false ? ' checked' : '') + ' aria-label="有効"></td>' +
+            const noDept = !sel.length ? '<br><small class="warn-text">部署を選んでください（選ぶまでは使われません）</small>' : '';
+            return '<tr' + (r.enabled === false || !sel.length ? ' class="inactive"' : '') + '><td class="center"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="enabled"' + (r.enabled !== false ? ' checked' : '') + ' aria-label="有効"></td>' +
               '<td><input type="text" value="' + esc(r.label || '') + '" placeholder="' + esc(sel.map(deptName).join('＋') || '名前') + '" data-unit="' + esc(r.id) + '" data-unit-field="label" aria-label="名前"></td>' +
-              '<td><div class="chips">' + depts.map((d) => '<label class="check-inline"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="dept" data-dept="' + esc(d.id) + '"' + (sel.includes(d.id) ? ' checked' : '') + '> ' + esc(d.name) + '</label>').join('') + '</div></td>' +
+              '<td><div class="chips">' + depts.map((d) => '<label class="check-inline"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="dept" data-dept="' + esc(d.id) + '"' + (sel.includes(d.id) ? ' checked' : '') + '> ' + esc(d.name) + '</label>').join('') + '</div>' + noDept + '</td>' +
               '<td><input type="number" class="num-input" min="1" max="50" value="' + p.min + '" data-unit="' + esc(r.id) + '" data-unit-field="min" aria-label="最低人数">人</td>' +
               '<td class="nowrap">' + esc(R.describeDays(p.dayFilter) || '毎日') + '</td>' +
               '<td><select data-unit="' + esc(r.id) + '" data-unit-field="level" aria-label="守り方"><option value="hard"' + (r.level === 'hard' ? ' selected' : '') + '>必須</option><option value="soft"' + (r.level === 'soft' ? ' selected' : '') + '>努力目標</option></select></td>' +
