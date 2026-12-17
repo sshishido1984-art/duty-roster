@@ -1228,7 +1228,14 @@
   /** 職員の行で、そのマスタの項目を選ぶ部品（1つだけ: 選択欄／複数: チェック） */
   function masterPicker(m, p) {
     const cur = (p.attrs && p.attrs[m.id]) || [];
-    if (m.multi) return '<div class="chips">' + m.items.map((it) => '<label class="check-inline"><input type="checkbox" data-field="attr" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '" data-staff="' + esc(p.id) + '"' + (cur.includes(it.id) ? ' checked' : '') + '> ' + esc(it.name) + '</label>').join('') + '</div>';
+    if (m.multi) {
+      // 複数選べるマスタは、選んだ項目だけを表示し、押すと縦に開いてチェックで選ぶ
+      const key = p.id + '|' + m.id;
+      const names = m.items.filter((it) => cur.includes(it.id)).map((it) => it.name);
+      return '<details class="mpick" data-pick="' + esc(key) + '"' + (ui.openPick === key ? ' open' : '') + '><summary title="' + esc(names.join('、')) + '">' +
+        (names.length ? esc(names[0]) + (names.length > 1 ? ' <small>ほか' + (names.length - 1) + '</small>' : '') : '<span class="muted">（なし）</span>') + '</summary>' +
+        '<div class="mpick-list">' + (m.items.length ? m.items.map((it) => '<label><input type="checkbox" data-field="attr" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '" data-staff="' + esc(p.id) + '"' + (cur.includes(it.id) ? ' checked' : '') + '> ' + esc(it.name) + '</label>').join('') : '<small>項目がありません</small>') + '</div></details>';
+    }
     return '<select data-field="attr" data-master="' + esc(m.id) + '" data-staff="' + esc(p.id) + '" aria-label="' + esc(m.name) + '"><option value="">（なし）</option>' +
       m.items.map((it) => '<option value="' + esc(it.id) + '"' + (cur.includes(it.id) ? ' selected' : '') + '>' + esc(it.name) + '</option>').join('') + '</select>';
   }
@@ -2010,6 +2017,16 @@
 
   function ruleById(id) { return state.rules.find((r) => r.id === id); }
 
+  // 複数選べるマスタの選択欄: 開いているものを覚え（選んだあとの再描画でも開いたまま）、ほかを押したら閉じる
+  $view.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (!d.matches || !d.matches('details.mpick')) return;
+    if (d.open) { ui.openPick = d.dataset.pick; $view.querySelectorAll('details.mpick[open]').forEach((x) => { if (x !== d) x.open = false; }); }
+    else if (ui.openPick === d.dataset.pick) ui.openPick = null;
+  }, true);
+  document.addEventListener('click', (e) => {
+    $view.querySelectorAll('details.mpick[open]').forEach((d) => { if (!d.contains(e.target)) d.open = false; });
+  });
   $view.addEventListener('click', (e) => {
     const b = e.target.closest('[data-action]');
     if (!b || b.matches('input[type="checkbox"]')) return;
@@ -2390,6 +2407,7 @@
       if (el.dataset.field === 'leader') p.leader = el.checked;
       if (el.dataset.field === 'attr') {
         if (el.closest('.master-assign')) ui.openMaster = el.dataset.master;
+        if (el.closest('.mpick')) ui.openPick = el.closest('.mpick').dataset.pick;
         const m = masterById(el.dataset.master);
         if (m) {
           p.attrs = p.attrs || {};
