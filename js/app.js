@@ -1744,13 +1744,29 @@
     return html + '<p class="hint">' + MY_MARKS.map((k) => MARKS[k].label + '＝' + MARKS[k].name).join('　') + '　代＝代休</p>';
   }
   function renderRosterView(head, rows, days, myName) {
-    let html = '<div class="table-wrap"><table class="roster-view"><thead><tr>' + head.map((h, i) => '<th>' + esc(i === 0 ? '日' : h) + '</th>').join('') + '</tr></thead><tbody>';
+    // 土曜は青、日曜・祝日・施設の休日は赤の帯。週の始まり（月曜）に区切り線。今日の行は枠で示す
+    const today = (() => { const t = new Date(); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); })();
+    const akeCol = head.indexOf('夜勤明け'), offCol = head.indexOf('代休');
+    let html = '<div class="rv-legend"><span class="lg-sat">土曜</span><span class="lg-hol">日曜・祝日・休日</span>' + (myName ? '<span class="lg-mine">' + esc(myName) + ' さんの勤務</span>' : '') + '</div>' +
+      '<div class="table-wrap"><table class="roster-view"><thead><tr>' + head.map((h, i) => '<th' + (i === akeCol || i === offCol ? ' class="sub"' : '') + '>' + esc(i === 0 ? '日' : i === 1 ? '曜' : h) + '</th>').join('') + '</tr></thead><tbody>';
     rows.forEach((cells, r) => {
       const d = days[r] || {};
-      html += '<tr class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '">' + cells.map((c, i) => {
-        const v = i === 0 ? String(Number(String(c).slice(8))) : i === 2 && c === '平日' ? '' : String(c);
+      const date = String(cells[0]);
+      const cls = [d.dow === 0 || (d.hol && d.name) ? 'is-hol' : d.dow === 6 ? 'is-sat' : d.hol ? 'is-hol' : 'is-weekday']; // 祝日・年末年始などの名前のある休日は、土曜でも赤
+      if (r > 0 && d.dow === 1) cls.push('week-start');
+      if (date === today) cls.push('today');
+      html += '<tr class="' + cls.join(' ') + '">' + cells.map((c, i) => {
+        const v = i === 0 ? String(Number(date.slice(8))) : i === 2 && c === '平日' ? '' : String(c);
         const mine = i > 2 && myName && v.split('・').includes(myName);
-        return '<td' + (mine ? ' class="mine"' : '') + '>' + esc(v) + '</td>';
+        const cc = [];
+        if (i === 0) cc.push('rv-date');
+        if (i === 1) cc.push('rv-dow');
+        if (i === 2) cc.push('rv-kind');
+        if (i > 2 && v === '-') cc.push('dash');
+        if (i === akeCol || i === offCol) cc.push('sub');
+        if (mine) cc.push('mine');
+        const body = i === 2 && v ? '<span class="kind-chip">' + esc(v) + '</span>' : i > 2 && v === '-' ? '—' : esc(v);
+        return '<td' + (cc.length ? ' class="' + cc.join(' ') + '"' : '') + '>' + body + '</td>';
       }).join('') + '</tr>';
     });
     return html + '</tbody></table></div>';

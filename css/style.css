@@ -364,10 +364,35 @@ input.bad { border-color: #b42318; background: #fff1f0; }
 .wc-day.ng { background: #fdecea; } .wc-day.leave { background: #eef2f7; } .wc-day.wish { background: #eaf7ee; } .wc-day.wishNight { background: #efeaf9; }
 .wc-day.autoOff, .wc-day.off { background: #f4f4f4; } .wc-day.autoOff .wc-mark, .wc-day.off .wc-mark { color: #999; font-size: 1rem; }
 .wc-count { font-size: .9rem; color: var(--muted, #555); }
-table.roster-view td.mine { background: #fff3c4; font-weight: 700; }
-table.roster-view { border-collapse: collapse; font-size: .9rem; }
-table.roster-view th, table.roster-view td { border: 1px solid var(--line); padding: .2rem .45rem; white-space: nowrap; }
-table.roster-view tr.is-sun td:first-child { color: #c0392b; } table.roster-view tr.is-sat td:first-child { color: #1f5fbf; }
+/* 勤務表（閲覧用）: 土曜は青、日曜・祝日・休日は赤の帯 */
+table.roster-view { border-collapse: separate; border-spacing: 0; font-size: .92rem; width: 100%; }
+table.roster-view th, table.roster-view td { border-bottom: 1px solid #e4e1da; border-right: 1px solid #eeebe5; padding: .32rem .55rem; white-space: nowrap; }
+table.roster-view thead th { position: sticky; top: 0; z-index: 2; background: #2f5d62; color: #fff; font-weight: 600; text-align: left; border-right-color: #4a7579; }
+table.roster-view thead th.sub { background: #5b7f83; }
+table.roster-view td { background: #fff; }
+table.roster-view td.rv-date, table.roster-view thead th:first-child { position: sticky; left: 0; z-index: 1; }
+table.roster-view thead th:first-child { z-index: 3; }
+table.roster-view td.rv-date { font-weight: 700; text-align: right; width: 2.4em; font-variant-numeric: tabular-nums; }
+table.roster-view td.rv-dow { text-align: center; width: 2em; font-weight: 600; }
+table.roster-view td.rv-kind { width: 6em; }
+table.roster-view .kind-chip { display: inline-block; font-size: .75rem; padding: .05rem .45rem; border-radius: 999px; background: #f6d5d1; color: #9b2c22; font-weight: 600; }
+table.roster-view tr.is-sat td { background: #eef4fd; }
+table.roster-view tr.is-sat td.rv-date, table.roster-view tr.is-sat td.rv-dow { color: #1f5fbf; }
+table.roster-view tr.is-sat .kind-chip { background: #d6e4fa; color: #1f4f9a; }
+table.roster-view tr.is-hol td { background: #fdeeec; }
+table.roster-view tr.is-hol td.rv-date, table.roster-view tr.is-hol td.rv-dow { color: #c0392b; }
+table.roster-view tr.week-start td { border-top: 2px solid #9aa9ab; }
+table.roster-view td.dash { color: #c4c0b8; text-align: center; }
+table.roster-view td.sub { color: #555; font-size: .85rem; }
+table.roster-view tr.today td { box-shadow: inset 0 2px 0 #2f5d62, inset 0 -2px 0 #2f5d62; }
+table.roster-view tr.today td.rv-date::before { content: '今日 '; font-size: .65rem; color: #2f5d62; font-weight: 700; }
+table.roster-view td.mine { background: #ffe27a !important; font-weight: 700; color: #3b2a00; box-shadow: inset 3px 0 0 #d49b00; }
+.rv-legend { display: flex; gap: .8rem; flex-wrap: wrap; font-size: .8rem; margin: .2rem 0 .5rem; }
+.rv-legend span::before { content: ''; display: inline-block; width: .9em; height: .9em; border-radius: 3px; margin-right: .3em; vertical-align: -.1em; border: 1px solid rgba(0,0,0,.12); }
+.rv-legend .lg-sat::before { background: #eef4fd; }
+.rv-legend .lg-hol::before { background: #fdeeec; }
+.rv-legend .lg-mine::before { background: #ffe27a; }
+@media (max-width: 640px) { table.roster-view { font-size: .82rem; } table.roster-view th, table.roster-view td { padding: .28rem .35rem; } table.roster-view td.rv-kind { width: auto; } }
 .pin-slip { border: 1px dashed #999; padding: .6rem .8rem; margin: .4rem 0; break-inside: avoid; }
 @media (max-width: 640px) {
   body.member-mode .app-header .sub { display: none; }
