@@ -414,20 +414,21 @@ test('病理は平日の日勤2人以上: 夜勤の入り・明けと代休を�
   const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
   assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error'), []);
 });
-test('新人だけにしない（p0かp1が日勤にいる）と、部署の最低人数（病理2人）を同時に守る', () => {
+test('新人だけにしない（病理の指導者 p0・p1 のうち1人が日勤）と、部署の最低人数（病理2人）を同時に守る', () => {
   const rules = [
     ['dayStaffMin', { params: { staff: { mode: 'tags', tags: ['病理'] }, min: 2, dayFilter: { kind: 'weekday', dows: [] } } }],
-    ['dayStaffMin', { params: { staff: { mode: 'staff', ids: ['p0', 'p1'], dept: 'x' }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }],
+    ['dayStaffMin', { params: { staff: { mode: 'deptLeaders', depts: ['dp'] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }],
   ];
+  const staff = makeStaff(12, (i) => ({ tags: [i < 3 ? '病理' : '生化学'], dept: i < 3 || i === 5 ? 'dp' : 'dc', leader: i <= 1 || i === 5 ? true : undefined }));
   for (const seed of [61, 62, 63]) {
-    const input = deptInput(rules);
+    const input = deptInput(rules, { staff });
     const r = S.generate(input, { seed });
     assert.strictEqual(r.unfilled.length, 0, 'seed ' + seed);
     const ps = S.personalSchedule(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
     const on = (id, i) => ps.rows.find((row) => row.staffId === id).cells[i].codes.includes('day');
     ps.days.forEach((d, i) => {
       if (d.isHoliday) return;
-      assert.ok(on('p0', i) || on('p1', i), 'seed ' + seed + ' ' + d.date + ' 指導者なし');
+      assert.ok(on('p0', i) || on('p1', i) || on('p5', i), 'seed ' + seed + ' ' + d.date + ' 指導者なし');
       assert.ok(['p0', 'p1', 'p2'].filter((id) => on(id, i)).length >= 2, 'seed ' + seed + ' ' + d.date + ' 病理不足');
     });
     // p0・p1 も夜勤に入れる（条件のせいで夜勤から外れきらない）
@@ -435,8 +436,16 @@ test('新人だけにしない（p0かp1が日勤にいる）と、部署の最�
     assert.ok(nights('p0') + nights('p1') > 0, 'seed ' + seed);
   }
 });
+test('部署の指導者（deptLeaders）: 部署が合い、指導者の印がある職員だけを数える', () => {
+  const sel = { mode: 'deptLeaders', depts: ['dp'] };
+  assert.strictEqual(R.matchStaff(sel, { dept: 'dp', leader: true }), true);
+  assert.strictEqual(R.matchStaff(sel, { dept: 'dp' }), false);
+  assert.strictEqual(R.matchStaff(sel, { dept: 'dc', leader: true }), false);
+  assert.strictEqual(R.describeStaff(sel, { deptName: () => '病理' }), '病理の指導者');
+});
 test('指導できる職員が年休で重なる日は、チェック結果に出る', () => {
-  const input = deptInput([['dayStaffMin', { params: { staff: { mode: 'staff', ids: ['p0', 'p1'] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }]], { leave: { p0: ['2026-12-09'], p1: ['2026-12-09'] } });
+  const staff = makeStaff(12, (i) => ({ dept: i < 3 ? 'dp' : 'dc', leader: i <= 1 ? true : undefined }));
+  const input = deptInput([['dayStaffMin', { params: { staff: { mode: 'deptLeaders', depts: ['dp'] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }]], { staff, leave: { p0: ['2026-12-09'], p1: ['2026-12-09'] } });
   const r = S.generate(input, { seed: 64 });
   const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
   assert.ok(v.issues.some((i) => i.level === 'error' && i.message.includes('12/9')), JSON.stringify(v.issues.map((i) => i.message)));

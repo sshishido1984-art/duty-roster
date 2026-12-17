@@ -37,7 +37,7 @@
   const registry = new Map();
 
   // ---------------- 共通の絞り込み ----------------
-  /** 職員の絞り込み {mode:'all'|'tags'|'notTags'|'staff'|'depts'|'empTypes', tags:[], ids:[], depts:[], empTypes:[]}（depts は部署マスタ、empTypes は雇用区分マスタの id。複数なら合わせて1つとして数える） */
+  /** 職員の絞り込み {mode:'all'|'tags'|'notTags'|'staff'|'depts'|'deptLeaders'|'empTypes',（deptLeaders = その部署で「指導者」の印がある職員） tags:[], ids:[], depts:[], empTypes:[]}（depts は部署マスタ、empTypes は雇用区分マスタの id。複数なら合わせて1つとして数える） */
   function matchStaff(sel, p) {
     if (!sel || !sel.mode || sel.mode === 'all') return true;
     const tags = p.tags || [];
@@ -45,6 +45,7 @@
     if (sel.mode === 'notTags') return !(sel.tags || []).some((t) => tags.includes(t));
     if (sel.mode === 'staff') return (sel.ids || []).includes(p.id);
     if (sel.mode === 'depts') return !!p.dept && (sel.depts || []).includes(p.dept);
+    if (sel.mode === 'deptLeaders') return !!p.leader && !!p.dept && (sel.depts || []).includes(p.dept);
     if (sel.mode === 'empTypes') return !!p.empType && (sel.empTypes || []).includes(p.empType);
     return true;
   }
@@ -77,6 +78,10 @@
     if (sel.mode === 'depts') {
       const d = (sel.depts || []).map((id) => (h && h.deptName ? h.deptName(id) : id));
       return d.length ? d.join('＋') + 'の職員' : '（部署未選択）';
+    }
+    if (sel.mode === 'deptLeaders') {
+      const d = (sel.depts || []).map((id) => (h && h.deptName ? h.deptName(id) : id));
+      return d.length ? d.join('＋') + 'の指導者' : '（部署未選択）';
     }
     if (sel.mode === 'empTypes') {
       const d = (sel.empTypes || []).map((id) => (h && h.empTypeName ? h.empTypeName(id) : id));

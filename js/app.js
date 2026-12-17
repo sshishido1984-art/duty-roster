@@ -19,7 +19,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 9, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
+    return { version: 10, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
   }
   function defaultAuth() { return { enabled: false, adminSalt: '', adminHash: '' };
   }
@@ -56,6 +56,7 @@
       tags: Array.isArray(p.tags) ? p.tags.map(String) : [],
       workDows: Array.isArray(p.workDows) ? p.workDows.map(Number) : DEFAULT_WORK_DOWS.slice(),
       dept: p.dept ? String(p.dept) : '',
+      leader: !!p.leader,
       empType: p.empType ? String(p.empType) : '',
       loginId: p.loginId ? String(p.loginId) : '',
       pinHash: p.pinHash ? String(p.pinHash) : '',
@@ -125,7 +126,16 @@
         delete md.wishDay;
       }
     }
-    st.version = 9;
+    // 版10: 「新人だけにしない」を職員の指導者の印＋部署ごとの必要人数に変更（職員を個別に選んでいた設定を移す）
+    if (Array.isArray(obj.rules) && (obj.version || 1) < 10) {
+      for (const r of st.rules) {
+        const sf = r.type === 'dayStaffMin' && r.params && r.params.staff;
+        if (!sf || sf.mode !== 'staff' || !sf.dept) continue;
+        for (const p of st.staff) if ((sf.ids || []).includes(p.id)) p.leader = true;
+        r.params.staff = { mode: 'deptLeaders', depts: [sf.dept], tags: [], ids: [] };
+      }
+    }
+    st.version = 10;
     return st;
   }
 
@@ -706,7 +716,7 @@
     for (const x of minRules) {
       if (used.has(x.r.id)) continue;
       const members = people.filter((row) => R.matchStaff(x.p.staff, staffById(row.staffId)));
-      make(x.r.label || (x.p.staff.mode === 'staff' && x.p.staff.dept && deptById(x.p.staff.dept) ? deptName(x.p.staff.dept) + 'の指導者' : '') || R.describeStaff(x.p.staff, H_NAMES).replace(/^タグ「(.+)」の職員$/, '$1').replace(/の職員$/, ''), R.summarize(x.r, H_NAMES), members, [x], 'rule');
+      make(x.r.label || R.describeStaff(x.p.staff, H_NAMES).replace(/^タグ「(.+)」の職員$/, '$1').replace(/の職員$/, ''), R.summarize(x.r, H_NAMES), members, [x], 'rule');
     }
     return out;
   }
@@ -978,7 +988,7 @@
       case 'staff': {
         const v = value || { mode: 'all', tags: [], ids: [] };
         const tags = allTags();
-        return wrap('<select name="' + name + '__mode">' + [['all', '全員'], ['depts', '部署を選ぶ（複数なら合わせて数える）'], ['empTypes', '雇用区分を選ぶ（嘱託職員など）'], ['tags', 'タグを持つ職員'], ['notTags', 'タグを持たない職員'], ['staff', '職員を個別に選ぶ']]
+        return wrap('<select name="' + name + '__mode">' + [['all', '全員'], ['depts', '部署を選ぶ（複数なら合わせて数える）'], ['empTypes', '雇用区分を選ぶ（嘱託職員など）'], ['tags', 'タグを持つ職員'], ['notTags', 'タグを持たない職員'], ['deptLeaders', '部署の指導者（「職員」タブで指導者に印を付けた人）'], ['staff', '職員を個別に選ぶ']]
           .map(([k, l]) => '<option value="' + k + '"' + (v.mode === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
           '<div class="chips sel-tags">' + (tags.length ? tags.map((t) => '<label class="check-inline"><input type="checkbox" name="' + name + '__tags" value="' + esc(t) + '"' + ((v.tags || []).includes(t) ? ' checked' : '') + '> ' + esc(t) + '</label>').join('')
             : '<span class="hint">タグがまだありません。「職員」タブで職員にタグ（例: 新人、経験者）を付けると選べます。</span>') + '</div>' +
@@ -1041,7 +1051,7 @@
       if (mode) {
         row.querySelector('.sel-tags').hidden = !(mode.value === 'tags' || mode.value === 'notTags');
         row.querySelector('.sel-staff').hidden = mode.value !== 'staff';
-        row.querySelector('.sel-depts').hidden = mode.value !== 'depts';
+        row.querySelector('.sel-depts').hidden = !(mode.value === 'depts' || mode.value === 'deptLeaders');
         row.querySelector('.sel-emptypes').hidden = mode.value !== 'empTypes';
       }
     });
@@ -1109,7 +1119,7 @@
       '<p class="hint">チェックを外した勤務区分には割り当てません。<b>勤務の制限</b>で「夜勤免除」「休日日勤免除」「夜勤は月1回のみ」「休日日勤のみ」などを選ぶと、左のチェックと「夜勤 月上限」がまとめて設定されます（休日日勤のみ＝夜勤免除と同じ設定です）。「夜勤 月上限」は平日夜勤と休日夜勤を合わせた回数、「月上限」はすべての当直を合わせた回数で、空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
       '<b>出勤曜日</b>: チェックのない日には当直（夜勤・休日日勤）を入れません（勤務の始まる日で判定。「祝」は祝日・施設の休日）。平日の通常勤務と連続勤務の計算にも使います。既定は全職員 月〜金、正職員だけ土日祝も出勤日です（雇用区分を選ぶと区分の既定が入ります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
-      '<th>勤務の制限</th><th>夜勤<br>月上限</th><th>月上限</th><th>部署</th><th>雇用区分</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
+      '<th>勤務の制限</th><th>夜勤<br>月上限</th><th>月上限</th><th>部署</th><th>指導者</th><th>雇用区分</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
     state.staff.forEach((p, idx) => {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
       html += '<tr' + (p.active ? '' : ' class="inactive"') + '>' +
@@ -1119,6 +1129,7 @@
         '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.nightMax ?? '') + '" data-field="nightMax" data-staff="' + esc(p.id) + '" aria-label="夜勤の月上限"></td>' +
         '<td><input type="number" min="0" max="31" class="num-input" value="' + (p.maxPerMonth ?? '') + '" data-field="max" data-staff="' + esc(p.id) + '" aria-label="月上限"></td>' +
         '<td>' + deptSelect(p) + '</td>' +
+        '<td class="center"><input type="checkbox" data-field="leader" data-staff="' + esc(p.id) + '"' + (p.leader ? ' checked' : '') + ' aria-label="指導者"></td>' +
         '<td>' + empTypeSelect(p) + '</td>' +
         '<td><input type="text" class="tags-input" value="' + esc((p.tags || []).join('、')) + '" data-field="tags" data-staff="' + esc(p.id) + '" placeholder="新人、細胞診" aria-label="タグ"></td>' +
         '<td class="nowrap dows">' + DOW_ORDER.map((d) => '<label title="' + (d === 7 ? '祝日・施設の休日' : DOW[d] + '曜') + '"><input type="checkbox" data-field="dow" data-dow="' + d + '" data-staff="' + esc(p.id) + '"' + (dows.includes(d) ? ' checked' : '') + '>' + dowLabel(d) + '</label>').join('') + '</td>' +
@@ -1212,11 +1223,9 @@
   }
   /** 部署で数える「日勤の必要人数」の条件（部署タブで扱うもの） */
   function unitRules() { return state.rules.filter((r) => r.type === 'dayStaffMin' && r.params && r.params.staff && r.params.staff.mode === 'depts'); }
-  /** 「この職員たちのうち、誰か N 人は日勤にいる」条件（部署タブの「欠かせない職員」）。staff.dept は表示用の部署（絞り込みには使わない） */
-  function keyRules() { return state.rules.filter((r) => r.type === 'dayStaffMin' && r.params && r.params.staff && r.params.staff.mode === 'staff'); }
-  function newKeyRule(deptId) {
-    return R.createRule('dayStaffMin', { label: '', params: { staff: { mode: 'staff', ids: [], tags: [], depts: [], dept: deptId || '' }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } });
-  }
+  /** 「その部署の指導者が日勤に N 人以上」の条件（部署タブの「新人だけにしない」。1部署に1つ） */
+  function keyRules() { return state.rules.filter((r) => r.type === 'dayStaffMin' && r.params && r.params.staff && r.params.staff.mode === 'deptLeaders' && (r.params.staff.depts || []).length === 1); }
+  function leaderRule(deptId) { return keyRules().find((r) => r.params.staff.depts[0] === deptId); }
   function newUnitRule(deptIds, label) {
     return R.createRule('dayStaffMin', { label: label || '', params: { staff: { mode: 'depts', depts: deptIds, tags: [], ids: [] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } });
   }
@@ -1242,8 +1251,9 @@
     if (state.staff.length) {
       const none = state.staff.filter((p) => !p.dept || !deptById(p.dept)).length;
       html += '<section class="card"><h2>職員の部署</h2>' +
-        '<p class="hint">各職員の部署を選びます（「職員」タブでも変更できます）。' + (none ? '<b>部署が未設定の職員: ' + none + '名</b>' : '') + '</p>' +
-        '<div class="dept-assign">' + state.staff.map((p) => '<label class="dept-assign-item"><span>' + esc(p.name) + '</span>' + deptSelect(p) + '</label>').join('') + '</div></section>';
+        '<p class="hint">各職員の部署を選び、新人を任せられる職員には「指導者」に印を付けます（「職員」タブでも変更できます）。' + (none ? '<b>部署が未設定の職員: ' + none + '名</b>' : '') + '</p>' +
+        '<div class="dept-assign">' + state.staff.map((p) => '<div class="dept-assign-item"><span>' + esc(p.name) + '</span>' + deptSelect(p) +
+          '<label class="check-inline leader-check" title="新人を任せられる職員"><input type="checkbox" data-field="leader" data-staff="' + esc(p.id) + '"' + (p.leader ? ' checked' : '') + '> 指導者</label></div>').join('') + '</div></section>';
     }
 
     const units = unitRules();
@@ -1278,32 +1288,27 @@
 
   function renderKeyStaff() {
     const depts = state.departments;
-    const keys = keyRules();
-    let html = '<section class="card wide"><h2>新人だけにしない（指導できる職員を日勤に残す）</h2>' +
-      '<p class="hint">部署ごとに、新人を任せられる職員（例: 病理なら技師A・技師B）を選びます。選んだ職員のうち<b>誰か1人は必ず日勤にいる</b>ように、夜勤（入り・明け）と代休を入れるので、その部署の日勤が新人だけになる日を防げます。' +
-      '年休が重なるなど、どうしても誰もいなくなる日は、チェック結果と「個人別勤務表」の下の行（赤い 0）でお知らせします（年休そのものは動かしません）。</p>';
-    if (!state.staff.length) return html + '<p class="hint">先に職員を登録してください。</p></section>';
-    html += '<div><button type="button" class="btn primary" data-action="key-add">＋ 部署を追加</button></div>';
-    if (keys.length) {
-      html += '<div class="table-wrap"><table class="units keys"><thead><tr><th>有効</th><th>名前（任意）</th><th>部署</th><th>指導できる職員（この中の誰か1人が日勤にいる）</th><th>対象の日</th><th>守り方</th><th></th></tr></thead><tbody>' +
-        keys.map((r) => {
-          const p = R.fillParams(R.get('dayStaffMin'), r.params);
-          const ids = p.staff.ids || [];
-          const dept = p.staff.dept || '';
-          const cand = state.staff.filter((x) => (!dept || x.dept === dept || ids.includes(x.id)) && (x.active || ids.includes(x.id)));
-          const warn = !ids.length ? '<br><small class="warn-text">職員を選んでください</small>' : ids.length === 1 ? '<br><small class="warn-text">1人だけだと、その人は夜勤・代休をほとんど取れません</small>' : '';
-          return '<tr' + (r.enabled === false ? ' class="inactive"' : '') + '><td class="center"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="enabled"' + (r.enabled !== false ? ' checked' : '') + ' aria-label="有効"></td>' +
-            '<td><input type="text" value="' + esc(r.label || '') + '" placeholder="' + esc(dept ? deptName(dept) + 'の指導者' : '例: 病理の指導者') + '" data-unit="' + esc(r.id) + '" data-unit-field="label" aria-label="名前"></td>' +
-            '<td><select data-unit="' + esc(r.id) + '" data-unit-field="keyDept" aria-label="部署"><option value="">（全員から選ぶ）</option>' +
-              depts.map((d) => '<option value="' + esc(d.id) + '"' + (dept === d.id ? ' selected' : '') + '>' + esc(d.name) + '</option>').join('') + '</select></td>' +
-            '<td><div class="chips">' + (cand.length ? cand.map((x) => '<label class="check-inline"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="keyStaff" data-staff="' + esc(x.id) + '"' + (ids.includes(x.id) ? ' checked' : '') + '> ' + esc(x.name) + '</label>').join('') : '<small>この部署の職員がいません</small>') + '</div>' + warn + '</td>' +
-            '<td class="nowrap">' + esc(R.describeDays(p.dayFilter) || '毎日') + '</td>' +
-            '<td><select data-unit="' + esc(r.id) + '" data-unit-field="level" aria-label="守り方"><option value="hard"' + (r.level === 'hard' ? ' selected' : '') + '>必須</option><option value="soft"' + (r.level === 'soft' ? ' selected' : '') + '>努力目標</option></select></td>' +
-            '<td class="nowrap"><button type="button" class="btn small" data-action="rule-edit" data-rule="' + esc(r.id) + '">詳細</button>' +
-            '<button type="button" class="btn small danger" data-action="unit-delete" data-rule="' + esc(r.id) + '">削除</button></td></tr>';
-        }).join('') + '</tbody></table></div>' +
-        '<p class="hint">「対象の日」は初めは平日です。土曜も含めるなど曜日を変えるときは「詳細」から設定します。</p>';
-    }
+    let html = '<section class="card wide"><h2>新人だけにしない（部署ごとの指導者）</h2>' +
+      '<p class="hint">「職員」タブ（または上の「職員の部署」）で、新人を任せられる職員に<b>指導者</b>の印を付けます。ここで部署ごとに、<b>日勤に最低何人の指導者が必要か</b>を選ぶと、その人数を下回らないように夜勤（入り・明け）と代休を入れます。' +
+      '上の「部署ごとの日勤の最低人数」と同時に守ります。年休が重なるなど、どうしても足りない日は、チェック結果と「個人別勤務表」の下の行（赤）でお知らせします（年休そのものは動かしません）。</p>';
+    if (!depts.length) return html + '<p class="hint">先に部署を登録してください。</p></section>';
+    html += '<div class="table-wrap"><table class="units leaders"><thead><tr><th>部署</th><th>指導者（日勤に出る人）</th><th>必要な指導者</th><th>対象の日</th><th>守り方</th><th></th></tr></thead><tbody>' +
+      depts.map((d) => {
+        const r = leaderRule(d.id);
+        const p = r ? R.fillParams(R.get('dayStaffMin'), r.params) : null;
+        const leaders = state.staff.filter((x) => x.dept === d.id && x.leader && x.active);
+        const need = r && r.enabled !== false ? p.min : 0;
+        const warn = need && leaders.length < need ? '<br><small class="warn-text">指導者が' + leaders.length + '人しかいません</small>'
+          : need && leaders.length === need ? '<br><small class="warn-text">指導者が必要数ちょうどのため、その人たちは平日の夜勤・代休がほとんど入りません</small>' : '';
+        return '<tr' + (need ? '' : ' class="inactive"') + '><th>' + esc(d.name) + '</th>' +
+          '<td>' + (leaders.length ? leaders.map((x) => esc(x.name)).join('・') + ' <small>（' + leaders.length + '名）</small>' : '<small>指導者の印が付いた職員がいません</small>') + warn + '</td>' +
+          '<td><select data-leader-dept="' + esc(d.id) + '" data-leader-field="min" aria-label="' + esc(d.name) + 'の必要な指導者">' +
+            [0, 1, 2, 3, 4, 5].map((n) => '<option value="' + n + '"' + (n === need ? ' selected' : '') + '>' + (n ? n + '人以上' : '設定しない') + '</option>').join('') + '</select></td>' +
+          '<td class="nowrap">' + (need ? esc(R.describeDays(p.dayFilter) || '毎日') : '') + '</td>' +
+          '<td>' + (need ? '<select data-unit="' + esc(r.id) + '" data-unit-field="level" aria-label="守り方"><option value="hard"' + (r.level === 'hard' ? ' selected' : '') + '>必須</option><option value="soft"' + (r.level === 'soft' ? ' selected' : '') + '>努力目標</option></select>' : '') + '</td>' +
+          '<td class="nowrap">' + (need ? '<button type="button" class="btn small" data-action="rule-edit" data-rule="' + esc(r.id) + '">詳細</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="hint">「対象の日」は初めは平日です。土曜の診療日も含めるなど曜日を変えるときは「詳細」から設定します。休日日勤・夜勤の担当者に指導者を含めたいときは、「条件」タブの「その日に必要な人」で「部署の指導者」を選べます。</p>';
     return html + '</section>';
   }
 
@@ -2065,10 +2070,6 @@
         afterRulesChanged();
         break;
       }
-      case 'key-add':
-        state.rules.push(newKeyRule(''));
-        afterRulesChanged();
-        break;
       case 'unit-add':
         state.rules.push(newUnitRule([]));
         afterRulesChanged();
@@ -2213,6 +2214,19 @@
       save(); render();
       return;
     }
+    if (el.dataset.leaderField) {
+      const deptId = el.dataset.leaderDept;
+      const n = Math.max(0, Math.min(50, Number(el.value) || 0));
+      let r = leaderRule(deptId);
+      if (!n) { if (r) state.rules = state.rules.filter((x) => x !== r); }
+      else {
+        if (!r) { r = R.createRule('dayStaffMin', { params: { staff: { mode: 'deptLeaders', depts: [deptId], tags: [], ids: [] }, min: n, dayFilter: { kind: 'weekday', dows: [] } } }); state.rules.push(r); }
+        r.enabled = true;
+        r.params = Object.assign(R.fillParams(R.get('dayStaffMin'), r.params), { min: n });
+      }
+      afterRulesChanged(); render();
+      return;
+    }
     if (el.dataset.unitField) {
       const r = ruleById(el.dataset.unit);
       if (!r) return;
@@ -2222,12 +2236,6 @@
       if (f === 'label') r.label = el.value.trim();
       if (f === 'min') r.params.min = Math.max(1, Math.min(50, Math.round(Number(el.value)) || 1));
       if (f === 'level') r.level = el.value === 'soft' ? 'soft' : 'hard';
-      if (f === 'keyDept') r.params.staff = Object.assign({}, r.params.staff, { mode: 'staff', dept: el.value });
-      if (f === 'keyStaff') {
-        const set = new Set(r.params.staff.ids || []);
-        if (el.checked) set.add(el.dataset.staff); else set.delete(el.dataset.staff);
-        r.params.staff = Object.assign({}, r.params.staff, { mode: 'staff', ids: state.staff.map((x) => x.id).filter((id) => set.has(id)) });
-      }
       if (f === 'dept') {
         const set = new Set(r.params.staff.depts || []);
         if (el.checked) set.add(el.dataset.dept); else set.delete(el.dataset.dept);
@@ -2243,6 +2251,7 @@
       if (el.dataset.field === 'loginId') p.loginId = el.value.normalize('NFKC').trim();
       if (el.dataset.field === 'type') p.types[el.dataset.type] = el.checked;
       if (el.dataset.field === 'active') p.active = el.checked;
+      if (el.dataset.field === 'leader') p.leader = el.checked;
       if (el.dataset.field === 'max') p.maxPerMonth = el.value === '' ? null : Math.max(0, Number(el.value));
       if (el.dataset.field === 'nightMax') p.nightMax = el.value === '' ? null : Math.max(0, Number(el.value));
       if (el.dataset.field === 'dutyPreset') applyDutyPreset(p, el.value);
