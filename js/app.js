@@ -1131,7 +1131,7 @@
         '<td>' + deptSelect(p) + '</td>' +
         '<td class="center"><input type="checkbox" data-field="leader" data-staff="' + esc(p.id) + '"' + (p.leader ? ' checked' : '') + ' aria-label="指導者"></td>' +
         '<td>' + empTypeSelect(p) + '</td>' +
-        '<td><input type="text" class="tags-input" value="' + esc((p.tags || []).join('、')) + '" data-field="tags" data-staff="' + esc(p.id) + '" placeholder="新人、細胞診" aria-label="タグ"></td>' +
+        '<td><input type="text" class="tags-input" value="' + esc((p.tags || []).join('、')) + '" data-field="tags" data-staff="' + esc(p.id) + '" aria-label="タグ"></td>' +
         '<td class="nowrap dows">' + DOW_ORDER.map((d) => '<label title="' + (d === 7 ? '祝日・施設の休日' : DOW[d] + '曜') + '"><input type="checkbox" data-field="dow" data-dow="' + d + '" data-staff="' + esc(p.id) + '"' + (dows.includes(d) ? ' checked' : '') + '>' + dowLabel(d) + '</label>').join('') + '</td>' +
         '<td class="center"><input type="checkbox" data-field="active" data-staff="' + esc(p.id) + '"' + (p.active ? ' checked' : '') + ' aria-label="在籍"></td>' +
         '<td class="nowrap"><button type="button" class="btn small ghost" data-action="move-staff" data-dir="-1" data-staff="' + esc(p.id) + '"' + (idx === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
