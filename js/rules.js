@@ -299,17 +299,19 @@
       { key: 'period', label: '期間', type: 'select', default: 'month', options: [
         { value: 'month', label: 'その月' }, { value: 'week', label: '1週間（暦の週）' }, { value: 'days', label: '連続するN日間' }] },
       { key: 'weekStart', label: '週の始まり', type: 'select', default: '1', options: [{ value: '1', label: '月曜〜日曜' }, { value: '0', label: '日曜〜土曜' }],
-        showIf: (p) => p.period === 'week', help: '月をまたぐ週は、前月・翌月の確定した勤務も数えます' },
+        showIf: (p) => p.period === 'week' },
+      { key: 'crossMonth', label: '月をまたぐ週', type: 'select', default: 'no', options: [{ value: 'no', label: 'その月の勤務だけ数える' }, { value: 'yes', label: '前月・翌月の勤務表の勤務も数える' }],
+        showIf: (p) => p.period === 'week' || p.period === 'days', help: '「その月だけ」だと、月末と月初で同じ週に上限を超えて入ることがあります（例: 12/31 と 1/2 に夜勤）' },
       { key: 'days', label: 'N（日間）', type: 'int', min: 2, max: 31, default: 7, showIf: (p) => p.period === 'days' },
       { key: 'types', label: '数える勤務', type: 'types' },
       { key: 'dayFilter', label: '数える日', type: 'days' },
       STAFF_PARAM,
     ],
     summary: (p, h) => describeStaff(p.staff, h) + 'の' + (describeDays(p.dayFilter) ? describeDays(p.dayFilter) + 'の' : '') + describeTypes(p.types) +
-      'は、' + (p.period === 'month' ? '月' : p.period === 'week' ? '週（' + (p.weekStart === '0' ? '日〜土' : '月〜日') + '）' : '連続する' + p.days + '日間') + 'に' + p.max + '回まで',
+      'は、' + (p.period === 'month' ? '月' : p.period === 'week' ? '週（' + (p.weekStart === '0' ? '日〜土' : '月〜日') + '）' : '連続する' + p.days + '日間') + 'に' + p.max + '回まで' + (p.period !== 'month' && p.crossMonth === 'yes' ? '（前月・翌月の勤務も数える）' : ''),
     check(v, id, slot, p) {
       if (!matchStaff(p.staff, v.staff(id)) || !matchType(p.types, slot.type) || !matchDay(p.dayFilter, slot.day)) return [];
-      const hits = v.list(id).filter((a) => matchType(p.types, a.type) && matchDay(p.dayFilter, a.day));
+      const hits = v.list(id).filter((a) => matchType(p.types, a.type) && matchDay(p.dayFilter, a.day) && (p.crossMonth === 'yes' || !a.external));
       // 合わせて数えた勤務の日付（前月・翌月の勤務表のものはそう書く）
       const which = (list) => list.slice().sort((x, y) => x.dayNum - y.dayNum).map((a) => md(a.date) + (a.external ? (a.dayNum < v.monthFirst ? '［前月の勤務表］' : '［翌月の勤務表］') : '')).join('・');
       if (p.period === 'month') {

@@ -102,12 +102,20 @@ test('初期の条件: 夜勤は週（月〜日）1回まで・休日日勤は�
     }
   }
 });
-test('週の上限は前月の勤務も数え、手で入れた違反は検出される', () => {
+test('週の上限は、既定ではその月の勤務だけ数える（前月 11/30 の夜勤は数えない）', () => {
+  const v = S.validate(baseInput({ external: [{ date: '2026-11-30', type: 'weekdayNight', staffId: 'p0' }], assignments: { '2026-12-02|weekdayNight': 'p0' } }));
+  assert.ok(!v.issues.some((i) => /週（.*）の上限/.test(i.message)), JSON.stringify(v.issues.filter((i) => i.level === 'error')));
+  // その月の中で同じ週に2回なら違反
+  const v2 = S.validate(baseInput({ assignments: { '2026-12-01|weekdayNight': 'p0', '2026-12-03|weekdayNight': 'p0' } }));
+  assert.ok(v2.issues.some((i) => i.level === 'error' && /週（11\/30〜12\/6）の上限/.test(i.message)));
+});
+test('「前月・翌月の勤務表の勤務も数える」にすると、週の上限は前月の勤務も数え、手で入れた違反は検出される', () => {
   // 2026-12-01(火)。前月 11/30(月) に夜勤済みなら、同じ週の 12/2 の夜勤は違反
-  const input = baseInput({ external: [{ date: '2026-11-30', type: 'weekdayNight', staffId: 'p0' }], assignments: { '2026-12-02|weekdayNight': 'p0' } });
+  const rules = S.defaultRules({}).map((r) => (r.type === 'windowMax' && r.params.period === 'week' ? Object.assign(r, { params: Object.assign({}, r.params, { crossMonth: 'yes' }) }) : r));
+  const input = baseInput({ rules, external: [{ date: '2026-11-30', type: 'weekdayNight', staffId: 'p0' }], assignments: { '2026-12-02|weekdayNight': 'p0' } });
   const v = S.validate(input);
   assert.ok(v.issues.some((i) => i.level === 'error' && /週（11\/30〜12\/6）の上限/.test(i.message) && i.message.includes('11/30［前月の勤務表］')), JSON.stringify(v.issues.filter((i) => i.level !== 'warn')));
-  const ok = S.validate(baseInput({ external: [{ date: '2026-11-29', type: 'holidayNight', staffId: 'p0' }], assignments: { '2026-12-02|weekdayNight': 'p0' } }));
+  const ok = S.validate(baseInput({ rules, external: [{ date: '2026-11-29', type: 'holidayNight', staffId: 'p0' }], assignments: { '2026-12-02|weekdayNight': 'p0' } }));
   assert.ok(!ok.issues.some((i) => /週（.*）の上限/.test(i.message)));
 });
 test('上限は条件で変えられる（夜勤 週2回・休日日勤 月2回）', () => {
