@@ -706,7 +706,7 @@
     for (const x of minRules) {
       if (used.has(x.r.id)) continue;
       const members = people.filter((row) => R.matchStaff(x.p.staff, staffById(row.staffId)));
-      make(x.r.label || R.describeStaff(x.p.staff, H_NAMES).replace(/^タグ「(.+)」の職員$/, '$1').replace(/の職員$/, ''), R.summarize(x.r, H_NAMES), members, [x], 'rule');
+      make(x.r.label || (x.p.staff.mode === 'staff' && x.p.staff.dept && deptById(x.p.staff.dept) ? deptName(x.p.staff.dept) + 'の指導者' : '') || R.describeStaff(x.p.staff, H_NAMES).replace(/^タグ「(.+)」の職員$/, '$1').replace(/の職員$/, ''), R.summarize(x.r, H_NAMES), members, [x], 'rule');
     }
     return out;
   }
@@ -1212,6 +1212,11 @@
   }
   /** 部署で数える「日勤の必要人数」の条件（部署タブで扱うもの） */
   function unitRules() { return state.rules.filter((r) => r.type === 'dayStaffMin' && r.params && r.params.staff && r.params.staff.mode === 'depts'); }
+  /** 「この職員たちのうち、誰か N 人は日勤にいる」条件（部署タブの「欠かせない職員」）。staff.dept は表示用の部署（絞り込みには使わない） */
+  function keyRules() { return state.rules.filter((r) => r.type === 'dayStaffMin' && r.params && r.params.staff && r.params.staff.mode === 'staff'); }
+  function newKeyRule(deptId) {
+    return R.createRule('dayStaffMin', { label: '', params: { staff: { mode: 'staff', ids: [], tags: [], depts: [], dept: deptId || '' }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } });
+  }
   function newUnitRule(deptIds, label) {
     return R.createRule('dayStaffMin', { label: label || '', params: { staff: { mode: 'depts', depts: deptIds, tags: [], ids: [] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } });
   }
@@ -1264,8 +1269,40 @@
               '<button type="button" class="btn small danger" data-action="unit-delete" data-rule="' + esc(r.id) + '">削除</button></td></tr>';
           }).join('') + '</tbody></table></div>';
       }
-      const other = state.rules.filter((r) => r.type === 'dayStaffMin' && !unitRules().includes(r)).length;
+      const other = state.rules.filter((r) => r.type === 'dayStaffMin' && !unitRules().includes(r) && !keyRules().includes(r)).length;
       if (other) html += '<p class="hint">タグなど部署以外で対象を決めた「日勤の必要人数」の条件が ' + other + ' 件あります（「条件」タブで確認できます）。</p>';
+    }
+    html += '</section>';
+    return html + renderKeyStaff();
+  }
+
+  function renderKeyStaff() {
+    const depts = state.departments;
+    const keys = keyRules();
+    let html = '<section class="card wide"><h2>新人だけにしない（指導できる職員を日勤に残す）</h2>' +
+      '<p class="hint">部署ごとに、新人を任せられる職員（例: 病理なら技師A・技師B）を選びます。選んだ職員のうち<b>誰か1人は必ず日勤にいる</b>ように、夜勤（入り・明け）と代休を入れるので、その部署の日勤が新人だけになる日を防げます。' +
+      '年休が重なるなど、どうしても誰もいなくなる日は、チェック結果と「個人別勤務表」の下の行（赤い 0）でお知らせします（年休そのものは動かしません）。</p>';
+    if (!state.staff.length) return html + '<p class="hint">先に職員を登録してください。</p></section>';
+    html += '<div><button type="button" class="btn primary" data-action="key-add">＋ 部署を追加</button></div>';
+    if (keys.length) {
+      html += '<div class="table-wrap"><table class="units keys"><thead><tr><th>有効</th><th>名前（任意）</th><th>部署</th><th>指導できる職員（この中の誰か1人が日勤にいる）</th><th>対象の日</th><th>守り方</th><th></th></tr></thead><tbody>' +
+        keys.map((r) => {
+          const p = R.fillParams(R.get('dayStaffMin'), r.params);
+          const ids = p.staff.ids || [];
+          const dept = p.staff.dept || '';
+          const cand = state.staff.filter((x) => (!dept || x.dept === dept || ids.includes(x.id)) && (x.active || ids.includes(x.id)));
+          const warn = !ids.length ? '<br><small class="warn-text">職員を選んでください</small>' : ids.length === 1 ? '<br><small class="warn-text">1人だけだと、その人は夜勤・代休をほとんど取れません</small>' : '';
+          return '<tr' + (r.enabled === false ? ' class="inactive"' : '') + '><td class="center"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="enabled"' + (r.enabled !== false ? ' checked' : '') + ' aria-label="有効"></td>' +
+            '<td><input type="text" value="' + esc(r.label || '') + '" placeholder="' + esc(dept ? deptName(dept) + 'の指導者' : '例: 病理の指導者') + '" data-unit="' + esc(r.id) + '" data-unit-field="label" aria-label="名前"></td>' +
+            '<td><select data-unit="' + esc(r.id) + '" data-unit-field="keyDept" aria-label="部署"><option value="">（全員から選ぶ）</option>' +
+              depts.map((d) => '<option value="' + esc(d.id) + '"' + (dept === d.id ? ' selected' : '') + '>' + esc(d.name) + '</option>').join('') + '</select></td>' +
+            '<td><div class="chips">' + (cand.length ? cand.map((x) => '<label class="check-inline"><input type="checkbox" data-unit="' + esc(r.id) + '" data-unit-field="keyStaff" data-staff="' + esc(x.id) + '"' + (ids.includes(x.id) ? ' checked' : '') + '> ' + esc(x.name) + '</label>').join('') : '<small>この部署の職員がいません</small>') + '</div>' + warn + '</td>' +
+            '<td class="nowrap">' + esc(R.describeDays(p.dayFilter) || '毎日') + '</td>' +
+            '<td><select data-unit="' + esc(r.id) + '" data-unit-field="level" aria-label="守り方"><option value="hard"' + (r.level === 'hard' ? ' selected' : '') + '>必須</option><option value="soft"' + (r.level === 'soft' ? ' selected' : '') + '>努力目標</option></select></td>' +
+            '<td class="nowrap"><button type="button" class="btn small" data-action="rule-edit" data-rule="' + esc(r.id) + '">詳細</button>' +
+            '<button type="button" class="btn small danger" data-action="unit-delete" data-rule="' + esc(r.id) + '">削除</button></td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        '<p class="hint">「対象の日」は初めは平日です。土曜も含めるなど曜日を変えるときは「詳細」から設定します。</p>';
     }
     return html + '</section>';
   }
@@ -2028,6 +2065,10 @@
         afterRulesChanged();
         break;
       }
+      case 'key-add':
+        state.rules.push(newKeyRule(''));
+        afterRulesChanged();
+        break;
       case 'unit-add':
         state.rules.push(newUnitRule([]));
         afterRulesChanged();
@@ -2042,7 +2083,7 @@
       }
       case 'unit-delete': {
         const r = ruleById(b.dataset.rule);
-        if (!r || !confirm('この最低人数の設定を削除しますか？')) return;
+        if (!r || !confirm('この設定を削除しますか？')) return;
         state.rules = state.rules.filter((x) => x !== r);
         afterRulesChanged();
         break;
@@ -2181,6 +2222,12 @@
       if (f === 'label') r.label = el.value.trim();
       if (f === 'min') r.params.min = Math.max(1, Math.min(50, Math.round(Number(el.value)) || 1));
       if (f === 'level') r.level = el.value === 'soft' ? 'soft' : 'hard';
+      if (f === 'keyDept') r.params.staff = Object.assign({}, r.params.staff, { mode: 'staff', dept: el.value });
+      if (f === 'keyStaff') {
+        const set = new Set(r.params.staff.ids || []);
+        if (el.checked) set.add(el.dataset.staff); else set.delete(el.dataset.staff);
+        r.params.staff = Object.assign({}, r.params.staff, { mode: 'staff', ids: state.staff.map((x) => x.id).filter((id) => set.has(id)) });
+      }
       if (f === 'dept') {
         const set = new Set(r.params.staff.depts || []);
         if (el.checked) set.add(el.dataset.dept); else set.delete(el.dataset.dept);

@@ -414,6 +414,33 @@ test('病理は平日の日勤2人以上: 夜勤の入り・明けと代休を�
   const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
   assert.deepStrictEqual(v.issues.filter((i) => i.level === 'error'), []);
 });
+test('新人だけにしない（p0かp1が日勤にいる）と、部署の最低人数（病理2人）を同時に守る', () => {
+  const rules = [
+    ['dayStaffMin', { params: { staff: { mode: 'tags', tags: ['病理'] }, min: 2, dayFilter: { kind: 'weekday', dows: [] } } }],
+    ['dayStaffMin', { params: { staff: { mode: 'staff', ids: ['p0', 'p1'], dept: 'x' }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }],
+  ];
+  for (const seed of [61, 62, 63]) {
+    const input = deptInput(rules);
+    const r = S.generate(input, { seed });
+    assert.strictEqual(r.unfilled.length, 0, 'seed ' + seed);
+    const ps = S.personalSchedule(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+    const on = (id, i) => ps.rows.find((row) => row.staffId === id).cells[i].codes.includes('day');
+    ps.days.forEach((d, i) => {
+      if (d.isHoliday) return;
+      assert.ok(on('p0', i) || on('p1', i), 'seed ' + seed + ' ' + d.date + ' 指導者なし');
+      assert.ok(['p0', 'p1', 'p2'].filter((id) => on(id, i)).length >= 2, 'seed ' + seed + ' ' + d.date + ' 病理不足');
+    });
+    // p0・p1 も夜勤に入れる（条件のせいで夜勤から外れきらない）
+    const nights = (id) => Object.entries(r.assignments).filter(([k, x]) => x === id && /Night$/.test(k)).length;
+    assert.ok(nights('p0') + nights('p1') > 0, 'seed ' + seed);
+  }
+});
+test('指導できる職員が年休で重なる日は、チェック結果に出る', () => {
+  const input = deptInput([['dayStaffMin', { params: { staff: { mode: 'staff', ids: ['p0', 'p1'] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }]], { leave: { p0: ['2026-12-09'], p1: ['2026-12-09'] } });
+  const r = S.generate(input, { seed: 64 });
+  const v = S.validate(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+  assert.ok(v.issues.some((i) => i.level === 'error' && i.message.includes('12/9')), JSON.stringify(v.issues.map((i) => i.message)));
+});
 test('部門ごとに別の人数を設定できる（病理2人・生化学6人）', () => {
   const input = deptInput([
     ['dayStaffMin', { params: { staff: { mode: 'tags', tags: ['病理'] }, min: 2 } }],
