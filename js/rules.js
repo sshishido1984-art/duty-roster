@@ -310,16 +310,20 @@
     check(v, id, slot, p) {
       if (!matchStaff(p.staff, v.staff(id)) || !matchType(p.types, slot.type) || !matchDay(p.dayFilter, slot.day)) return [];
       const hits = v.list(id).filter((a) => matchType(p.types, a.type) && matchDay(p.dayFilter, a.day));
+      // 合わせて数えた勤務の日付（前月・翌月の勤務表のものはそう書く）
+      const which = (list) => list.slice().sort((x, y) => x.dayNum - y.dayNum).map((a) => md(a.date) + (a.external ? (a.dayNum < v.monthFirst ? '［前月の勤務表］' : '［翌月の勤務表］') : '')).join('・');
       if (p.period === 'month') {
-        const n = hits.filter((a) => !a.external).length + 1;
-        return n > p.max ? ['月の上限' + p.max + '回を超える（' + n + '回目）'] : [];
+        const same = hits.filter((a) => !a.external);
+        const n = same.length + 1;
+        return n > p.max ? ['月の上限' + p.max + '回を超える（' + which(same) + ' と合わせて' + n + '回目）'] : [];
       }
       if (p.period === 'week') {
         // dayNum 0 = 1970-01-01（木曜）。週の始まりの曜日でそろえる
         const startOf = (dn) => dn - ((((dn + 4) % 7) - Number(p.weekStart || 1) + 7) % 7);
         const w = startOf(slot.dayNum);
-        const n = hits.filter((a) => startOf(a.dayNum) === w).length + 1;
-        return n > p.max ? ['週の上限' + p.max + '回を超える（' + n + '回目）'] : [];
+        const same = hits.filter((a) => startOf(a.dayNum) === w);
+        const n = same.length + 1;
+        return n > p.max ? ['週（' + md(v.dateOf(w)) + '〜' + md(v.dateOf(w + 6)) + '）の上限' + p.max + '回を超える（' + which(same) + ' と合わせて' + n + '回目）'] : [];
       }
       const d = slot.dayNum, N = p.days;
       const nums = hits.map((a) => a.dayNum).filter((x) => x > d - N && x < d + N);
