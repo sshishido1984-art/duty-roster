@@ -472,6 +472,7 @@
     if (!p.types || !p.types[slot.type]) add('この勤務区分の対象外');
     if (ctx.unavailable.get(staffId).has(slot.date)) add('不可日');
     if (ctx.leave.get(staffId).has(slot.date)) add('年休');
+    else if (ctx.times[slot.type] && ctx.times[slot.type].overnight && ctx.leave.get(staffId).has(fromDayNum(slot.dayNum + 1))) add('翌日が年休（明けの日）');
     if (ctx.half.get(staffId).has(slot.date)) add(ctx.half.get(staffId).get(slot.date) === 'leaveAM' ? '午前休' : '午後休');
     else if (ctx.times[slot.type] && ctx.times[slot.type].overnight && ctx.half.get(staffId).has(fromDayNum(slot.dayNum + 1))) add('翌日が半休（明けの日）');
     if (ctx.trip.get(staffId).has(slot.date)) add('出張');

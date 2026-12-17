@@ -384,8 +384,8 @@ table.wish-all td.autoOff span, table.wish-all td.off span { color: #999; }
 table.wish-all tr.mine th.sticky { background: #fff3c4; } table.wish-all tr.mine td { box-shadow: inset 0 2px 0 #f0c419, inset 0 -2px 0 #f0c419; }
 table.wish-all td span { font-weight: 700; }
 /* 個人別勤務表: 部署ごとの区切り */
-table.personal tr.group-head th, table.personal tr.group-head td { background: #e8eef3; border-top: 2px solid #5b7a91; font-weight: 700; font-size: .85rem; padding: .25rem .5rem; text-align: left; }
-table.personal tr.group-head th small { font-weight: 400; color: var(--ink-2, #555); margin-left: .3rem; }
+table.personal tr.group-head th, table.personal tr.group-head td, table.requests tr.group-head th, table.requests tr.group-head td, table.wish-all tr.group-head th, table.wish-all tr.group-head td { background: #e8eef3; border-top: 2px solid #5b7a91; font-weight: 700; font-size: .85rem; padding: .25rem .5rem; text-align: left; }
+table.personal tr.group-head th small, table.requests tr.group-head th small, table.wish-all tr.group-head th small { font-weight: 400; color: var(--ink-2, #555); margin-left: .3rem; }
 .print-table tr.group-head th { background: #e8eef3; border-top: 2px solid #333; text-align: left; font-weight: 700; padding: 2px 4px; }
 .holiday-list .tag-custom, .hint .tag-custom { display: inline-block; font-size: .7rem; padding: 0 .35rem; border-radius: 4px; background: #e8eef3; color: #2b4a61; border: 1px solid #b8c9d6; }
 .holiday-list .tag-clinic { font-size: .7rem; color: #8a4b00; }

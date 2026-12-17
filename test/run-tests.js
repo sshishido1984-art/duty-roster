@@ -776,6 +776,24 @@ test('夜勤希望の日の休日日勤は、希望どおりとみなさない',
   }
 });
 
+test('年休の日を夜勤明けにしない（前日の夜勤に入れない。必須）', () => {
+  // 12/10(木) p0 は年休 → 12/9(水) の平日夜勤に入らない。12/6(日) p1 は年休 → 12/5(土) の休日夜勤に入らない
+  for (const seed of [81, 82, 83]) {
+    const input = baseInput({ leave: { p0: ['2026-12-10'], p1: ['2026-12-06'] }, wishNight: { p0: ['2026-12-09'], p1: ['2026-12-05'] } });
+    const r = S.generate(input, { seed });
+    assert.notStrictEqual(r.assignments['2026-12-09|weekdayNight'], 'p0', 'seed ' + seed);
+    assert.notStrictEqual(r.assignments['2026-12-05|holidayNight'], 'p1', 'seed ' + seed);
+  }
+  // 手で入れたら必須の条件の違反になる
+  const v = S.validate(baseInput({ leave: { p0: ['2026-12-10'] }, assignments: { '2026-12-09|weekdayNight': 'p0' } }));
+  assert.ok(v.issues.some((i) => i.level === 'error' && i.message === '翌日が年休（明けの日）'));
+  const why = S.candidateReasons(baseInput({ leave: { p0: ['2026-12-10'] } }), '2026-12-09|weekdayNight');
+  assert.ok(why.p0.hard.includes('翌日が年休（明けの日）'));
+  // 年休の前日でも、夜勤でない休日日勤には入れる
+  const ok = S.candidateReasons(baseInput({ leave: { p1: ['2026-12-06'] } }), '2026-12-05|holidayDay');
+  assert.deepStrictEqual(ok.p1.hard, []);
+});
+
 test('希望どおりでない勤務の一覧（wishReport）: 夜勤希望の未反映・○の日の夜勤入り/明け・休日日勤希望の未反映を、理由つきで出す', () => {
   // 12/5(土)休日夜勤は p1、p0 は夜勤希望。12/9(水) p2 は○なのに夜勤入り、12/10 は明け。12/6(日) p3 は○だが休日日勤は p4
   const input = baseInput({

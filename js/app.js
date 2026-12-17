@@ -791,15 +791,19 @@
    * 職員の行を部署ごとにまとめる（部署の一覧の順。部署未設定・削除済みの部署の人は最後）。
    * 部署が1つも使われていなければ、見出しなしの1グループ。戻り値: [{label, items}]
    */
-  function groupByDept(items, idOf) {
-    const order = (state.departments || []).map((d) => d.id);
+  /** 部署ごとに分ける。deptOf(item) と depts([{id,name}]) を省くと、この端末の職員・部署の設定を使う */
+  function groupByDept(items, idOf, deptOf, depts) {
+    const list = depts || state.departments || [];
+    const order = list.map((d) => d.id);
+    const nameOf = new Map(list.map((d) => [d.id, d.name]));
     const byDept = new Map(order.map((id) => [id, []]));
     const unset = [];
     for (const it of items) {
-      const p = staffById(idOf(it));
-      if (p && p.dept && byDept.has(p.dept)) byDept.get(p.dept).push(it); else unset.push(it);
+      let dept;
+      if (deptOf) dept = deptOf(it); else { const p = staffById(idOf(it)); dept = p && p.dept; }
+      if (dept && byDept.has(dept)) byDept.get(dept).push(it); else unset.push(it);
     }
-    const groups = order.filter((id) => byDept.get(id).length).map((id) => ({ label: deptName(id), items: byDept.get(id) }));
+    const groups = order.filter((id) => byDept.get(id).length).map((id) => ({ label: nameOf.get(id), items: byDept.get(id) }));
     if (!groups.length) return [{ label: '', items: unset }];
     if (unset.length) groups.push({ label: '部署未設定', items: unset });
     return groups;
@@ -851,7 +855,7 @@
   // ---------------- 不可日・希望日・休・代休 ----------------
   const MARKS = {
     ng: { label: '×', name: '不可日', desc: '夜勤・休日日勤に入れない（平日の日勤はする）' },
-    leave: { label: '年', name: '年休', desc: '出勤せず、夜勤・休日日勤にも入れない' },
+    leave: { label: '年', name: '年休', desc: '出勤せず、夜勤・休日日勤にも、明けがその日になる前日の夜勤にも入れない' },
     leaveAM: { label: '前', name: '午前休', desc: '午前に年休（0.5日）。その日に始まる夜勤・休日日勤と、明けがその日の夜勤に入れない' },
     leavePM: { label: '後', name: '午後休', desc: '午後に年休（0.5日）。その日に始まる夜勤・休日日勤と、明けがその日の夜勤に入れない' },
     trip: { label: '張', name: '出張', desc: '夜勤・休日日勤（前日の夜勤も）に入れない。休日の出張でも代休は発生しない' },
@@ -907,7 +911,9 @@
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
       MARK_KEYS.map((k) => '<th>' + MARKS[k].label + '</th>').join('') + '</tr></thead><tbody>';
-    for (const p of people) {
+    for (const g of groupByDept(people, (p) => p.id)) {
+    if (g.label) html += '<tr class="group-head"><th class="sticky">' + esc(g.label) + ' <small>' + g.items.length + '名</small></th><td colspan="' + (days.length + MARK_KEYS.length) + '"></td></tr>';
+    for (const p of g.items) {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
       const cnt = { ng: 0, leave: 0, leaveAM: 0, leavePM: 0, trip: 0, wish: 0, wishNight: 0, off: 0 };
       html += '<tr><th class="sticky">' + esc(p.name) + '</th>' + days.map((d) => {
@@ -919,6 +925,7 @@
         return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + (mi ? ' wish-miss' : '') + '"' + (mi ? ' title="' + esc('⚠ ' + mi) + '"' : '') + '><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
           esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '') + (mi ? ' ' + mi : '')) + '">' + label + '</button></td>';
       }).join('') + MARK_KEYS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
+    }
     }
     return html + '</tbody></table></div>';
   }
@@ -1695,15 +1702,17 @@
       wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true) + '</section>' +
       '<section class="card wide"><h2>みんなの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">勤務の調整・交渉のための一覧です（閲覧のみ）。あなたの行に色を付けています。</p>' +
-      allWishesTable(calDays(ui.y, ui.m), state.staff.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name })), (sid, date) => markOf(md, sid, date), id) + '</section>';
+      allWishesTable(calDays(ui.y, ui.m), state.staff.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name, d: p.dept || '' })), (sid, date) => markOf(md, sid, date), id, state.departments) + '</section>';
   }
   /** みんなの希望（閲覧のみ）。people: [{id, name}]、getMark(id, date) */
-  function allWishesTable(days, people, getMark, myId) {
+  function allWishesTable(days, people, getMark, myId, depts) {
     const avail = days.map(() => 0);
     let html = '<div class="table-wrap"><table class="wish-all"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '" title="' + esc(d.name || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + DOW[d.dow] + '</small></th>').join('') +
       MARK_KEYS.map((k) => '<th>' + MARKS[k].label + '</th>').join('') + '</tr></thead><tbody>';
-    for (const p of people) {
+    for (const g of groupByDept(people, (p) => p.id, (p) => p.d, depts || [])) {
+    if (g.label) html += '<tr class="group-head"><th class="sticky">' + esc(g.label) + ' <small>' + g.items.length + '名</small></th><td colspan="' + (days.length + MY_MARKS.length) + '"></td></tr>';
+    for (const p of g.items) {
       const cnt = { ng: 0, leave: 0, leaveAM: 0, leavePM: 0, trip: 0, wish: 0, wishNight: 0, off: 0 };
       html += '<tr' + (p.id === myId ? ' class="mine"' : '') + '><th class="sticky">' + esc(p.name) + '</th>' + days.map((d, i) => {
         const v = getMark(p.id, d.date);
@@ -1712,6 +1721,7 @@
         const label = v === 'autoOff' || v === 'off' ? '代' : v ? MARKS[v].label : '';
         return '<td class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + ' ' + v + '"><span class="mark-' + v + '">' + label + '</span></td>';
       }).join('') + MY_MARKS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
+    }
     }
     html += '</tbody><tfoot><tr><th class="sticky">○・夜の人数</th>' + avail.map((n) => '<td class="num">' + (n || '') + '</td>').join('') + '<td colspan="' + MY_MARKS.length + '"></td></tr></tfoot></table></div>';
     return html + '<p class="hint">' + MY_MARKS.map((k) => MARKS[k].label + '＝' + MARKS[k].name).join('　') + '　代＝代休</p>';
@@ -1781,7 +1791,7 @@
       };
       html += '<section class="card wide"><h2>みんなの希望（' + y + '年' + m + '月）</h2>' +
         '<p class="hint">勤務の調整・交渉のための一覧です（閲覧のみ）。ほかの人の分は、リンクを受け取った時点の内容です（新しいリンクを受け取ると更新されます）。あなたの行は、この端末で入力中の内容です。</p>' +
-        allWishesTable(mo.days, people, getMark, me.id) + '</section>';
+        allWishesTable(mo.days, people, getMark, me.id, pkg.depts) + '</section>';
       return html + memberFooter();
     }
     if (tab === 'roster') {
@@ -1894,7 +1904,8 @@
     return {
       k: 'duty-roster-member', v: 1, at: Date.now(), msg: ui.pkgMsg || '',
       staff: people.map((p) => ({ id: p.id, name: p.name, lid: p.loginId, ph: p.pinHash })),
-      people: everyone.map((p) => ({ id: p.id, name: p.name })),
+      people: everyone.map((p) => (p.dept && deptById(p.dept) ? { id: p.id, name: p.name, d: p.dept } : { id: p.id, name: p.name })),
+      depts: (state.departments || []).filter((d) => everyone.some((p) => p.dept === d.id)).map((d) => ({ id: d.id, name: d.name })),
       months: { [key]: { days, marks, roster, pending: pendingCompOffs(), compOffMode: state.settings.compOffMode === 'auto' ? 'auto' : 'wish' } },
     };
   }
@@ -1956,7 +1967,7 @@
     try { pkg = await A.readJoinCode(code); } catch (e) { alert('リンクを読み込めませんでした（途中で切れている可能性があります）: ' + e.message); return; }
     const old = member && member.pkg;
     member = member || {};
-    member.pkg = { k: pkg.k, v: pkg.v, at: pkg.at, msg: pkg.msg, staff: pkg.staff, people: pkg.people, months: Object.assign({}, old && old.months, pkg.months) };
+    member.pkg = { k: pkg.k, v: pkg.v, at: pkg.at, msg: pkg.msg, staff: pkg.staff, people: pkg.people, depts: pkg.depts, months: Object.assign({}, old && old.months, pkg.months) };
     // 新しく届いた月の希望は、管理者側の内容から入れ直す（まだ送っていない入力は残す）
     for (const [sid, byYm] of Object.entries(member.drafts || {})) for (const k of Object.keys(pkg.months)) if (byYm[k] && !byYm[k].changed) delete byYm[k];
     saveMember();
