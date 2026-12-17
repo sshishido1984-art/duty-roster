@@ -37,7 +37,7 @@
   const registry = new Map();
 
   // ---------------- 共通の絞り込み ----------------
-  /** 職員の絞り込み {mode:'all'|'tags'|'notTags'|'staff'|'depts'|'deptLeaders'|'empTypes',（deptLeaders = その部署で「指導者」の印がある職員） tags:[], ids:[], depts:[], empTypes:[]}（depts は部署マスタ、empTypes は雇用区分マスタの id。複数なら合わせて1つとして数える） */
+  /** 職員の絞り込み {mode:'all'|'tags'|'notTags'|'staff'|'depts'|'deptLeaders'|'empTypes'|'master',（master = 施設で作ったマスタの項目。items: ['マスタid:項目id']）（deptLeaders = その部署で「指導者」の印がある職員） tags:[], ids:[], depts:[], empTypes:[]}（depts は部署マスタ、empTypes は雇用区分マスタの id。複数なら合わせて1つとして数える） */
   function matchStaff(sel, p) {
     if (!sel || !sel.mode || sel.mode === 'all') return true;
     const tags = p.tags || [];
@@ -47,6 +47,11 @@
     if (sel.mode === 'depts') return !!p.dept && (sel.depts || []).includes(p.dept);
     if (sel.mode === 'deptLeaders') return !!p.leader && !!p.dept && (sel.depts || []).includes(p.dept);
     if (sel.mode === 'empTypes') return !!p.empType && (sel.empTypes || []).includes(p.empType);
+    if (sel.mode === 'master') {
+      // items: ['マスタid:項目id', ...]。どれか1つでも持っていれば対象
+      const at = p.attrs || {};
+      return (sel.items || []).some((k) => { const x = k.indexOf(':'); return x > 0 && (at[k.slice(0, x)] || []).includes(k.slice(x + 1)); });
+    }
     return true;
   }
   /** 勤務区分の絞り込み（空配列 = すべて） */
@@ -86,6 +91,10 @@
     if (sel.mode === 'empTypes') {
       const d = (sel.empTypes || []).map((id) => (h && h.empTypeName ? h.empTypeName(id) : id));
       return d.length ? d.join('・') : '（雇用区分未選択）';
+    }
+    if (sel.mode === 'master') {
+      const d = (sel.items || []).map((k) => (h && h.masterItemName ? h.masterItemName(k) : k));
+      return d.length ? d.join('・') + 'の職員' : '（マスタの項目未選択）';
     }
     const names = (sel.ids || []).map((id) => (h && h.staffName ? h.staffName(id) : id));
     if (names.length === 0) return '（職員未選択）';

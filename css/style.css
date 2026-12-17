@@ -402,3 +402,13 @@ table.wish-all td.off span { font-size: inherit; }
 .dept-assign-item > span { flex: 1; }
 .leader-check { white-space: nowrap; font-size: .9em; }
 table.leaders td, table.leaders th { vertical-align: middle; }
+.master-new { display: grid; gap: 8px; max-width: 520px; }
+.master-new label { display: grid; gap: 4px; }
+.master-new label.check-inline { display: inline-flex; }
+.master-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.master-head .master-name { font-size: 1.05em; font-weight: 600; width: 14em; }
+.master-head .spacer { flex: 1; }
+.master-assign { margin-top: 10px; }
+.master-assign summary { cursor: pointer; color: var(--accent, #1d6b6b); }
+.sel-masters .chips { margin-bottom: 4px; }
+table.staff td .chips { flex-wrap: nowrap; }

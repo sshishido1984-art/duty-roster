@@ -443,6 +443,25 @@ test('部署の指導者（deptLeaders）: 部署が合い、指導者の印が�
   assert.strictEqual(R.matchStaff(sel, { dept: 'dc', leader: true }), false);
   assert.strictEqual(R.describeStaff(sel, { deptName: () => '病理' }), '病理の指導者');
 });
+test('施設で作ったマスタの項目で職員を選べる（どれか1つでも持っていれば対象）', () => {
+  const sel = { mode: 'master', items: ['mq:c', 'mq:t'] };
+  assert.strictEqual(R.matchStaff(sel, { attrs: { mq: ['c'] } }), true);
+  assert.strictEqual(R.matchStaff(sel, { attrs: { mq: ['x', 't'] } }), true);
+  assert.strictEqual(R.matchStaff(sel, { attrs: { mx: ['c'] } }), false);
+  assert.strictEqual(R.matchStaff(sel, {}), false);
+  const masters = [{ id: 'mq', name: '資格', items: [{ id: 'c', name: '細胞検査士' }, { id: 't', name: '認定輸血' }] }];
+  assert.strictEqual(R.describeStaff(sel, { masterItemName: (k) => S.masterItemName(masters, k) }), '細胞検査士・認定輸血の職員');
+});
+test('マスタの項目（細胞検査士）を平日の日勤に1人以上', () => {
+  const staff = makeStaff(12, (i) => ({ attrs: i === 2 || i === 7 ? { mq: ['c'] } : {} }));
+  const input = deptInput([['dayStaffMin', { params: { staff: { mode: 'master', items: ['mq:c'] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }]], { staff });
+  for (const seed of [71, 72]) {
+    const r = S.generate(input, { seed });
+    const ps = S.personalSchedule(Object.assign({}, input, { assignments: r.assignments, compOff: r.compOff }));
+    const on = (id, i) => ps.rows.find((row) => row.staffId === id).cells[i].codes.includes('day');
+    ps.days.forEach((d, i) => { if (!d.isHoliday) assert.ok(on('p2', i) || on('p7', i), 'seed ' + seed + ' ' + d.date); });
+  }
+});
 test('指導できる職員が年休で重なる日は、チェック結果に出る', () => {
   const staff = makeStaff(12, (i) => ({ dept: i < 3 ? 'dp' : 'dc', leader: i <= 1 ? true : undefined }));
   const input = deptInput([['dayStaffMin', { params: { staff: { mode: 'deptLeaders', depts: ['dp'] }, min: 1, dayFilter: { kind: 'weekday', dows: [] } } }]], { staff, leave: { p0: ['2026-12-09'], p1: ['2026-12-09'] } });

@@ -19,7 +19,7 @@
   // ---------------- 状態・保存 ----------------
   function defaultState() {
     const settings = S.defaultSettings();
-    return { version: 10, settings, departments: [], empTypes: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
+    return { version: 10, settings, departments: [], empTypes: [], masters: [], staff: [], rules: S.defaultRules(settings), months: {}, auth: defaultAuth() };
   }
   function defaultAuth() { return { enabled: false, adminSalt: '', adminHash: '' };
   }
@@ -60,6 +60,8 @@
       empType: p.empType ? String(p.empType) : '',
       loginId: p.loginId ? String(p.loginId) : '',
       pinHash: p.pinHash ? String(p.pinHash) : '',
+      // 施設で作ったマスタの項目 {マスタid: [項目id]}
+      attrs: p.attrs && typeof p.attrs === 'object' ? Object.fromEntries(Object.entries(p.attrs).map(([k, v]) => [String(k), Array.isArray(v) ? v.map(String) : []])) : {},
     })) : [];
     st.auth = Object.assign(defaultAuth(), obj.auth || {});
     if (!st.auth.adminHash) st.auth.enabled = false;
@@ -68,6 +70,7 @@
       // 区分の既定の出勤曜日（null = 指定なし）。旧データでは正職員・正規職員だけ月〜金にする
       workDows: Array.isArray(d.workDows) ? d.workDows.map(Number) : d.workDows === null ? null : defaultEmpDows(String(d.name || '')),
     })) : [];
+    st.masters = Array.isArray(obj.masters) ? obj.masters.filter((m) => m && m.id).map((m) => ({ id: String(m.id), name: String(m.name || ''), multi: !!m.multi, items: Array.isArray(m.items) ? m.items.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [] })) : [];
     st.departments = Array.isArray(obj.departments) ? obj.departments.filter((d) => d && d.id).map((d) => ({ id: String(d.id), name: String(d.name || '') })) : [];
     // 旧版（条件の仕組みがない版）は、勤務間隔などの設定から条件を作る
     st.rules = Array.isArray(obj.rules) ? obj.rules : S.defaultRules(st.settings);
@@ -189,7 +192,7 @@
     if (t && Array.isArray(t.workDows) && t.workDows.length) p.workDows = t.workDows.slice().sort();
   }
   const EMP_PRESET = ['正職員', '嘱託職員', 'パート職員', '臨時職員'];
-  const H_NAMES = { staffName, deptName, empTypeName };
+  const H_NAMES = { staffName, deptName, empTypeName, masterItemName: (k) => S.masterItemName(state.masters, k) };
   function mdLabel(date) { return Number(date.slice(5, 7)) + '/' + Number(date.slice(8)); }
 
   // ---------------- 割当エンジンへの入力 ----------------
@@ -240,7 +243,7 @@
       compOff[p.id] = (md.compOff[p.id] || []).concat(adj.compOff[p.id] || []);
     }
     return {
-      year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, empTypes: state.empTypes, settings: state.settings, rules: state.rules,
+      year: ui.y, month: ui.m, staff: state.staff, departments: state.departments, empTypes: state.empTypes, masters: state.masters, settings: state.settings, rules: state.rules,
       unavailable: md.unavailable, wishes: md.wishes, wishNight: md.wishNight, assignments: md.assignments, locks: md.locks,
       leave, compOff, external: adj.external, priorCounts: priorCounts(),
     };
@@ -328,7 +331,7 @@
       $view.innerHTML = ui.tab === 'requests' ? renderMyRequests() : ui.tab === 'roster' ? renderRosterReadOnly() : renderPersonal();
       return;
     }
-    const fn = { roster: renderRoster, personal: renderPersonal, requests: renderRequests, rules: renderRules, staff: renderStaff, depts: renderDepts, settings: renderSettings, data: renderData, access: renderAccess }[ui.tab];
+    const fn = { roster: renderRoster, personal: renderPersonal, requests: renderRequests, rules: renderRules, staff: renderStaff, depts: renderDepts, masters: renderMasters, settings: renderSettings, data: renderData, access: renderAccess }[ui.tab];
     $view.innerHTML = (ui.tab === 'roster' || ui.tab === 'personal' ? publishBar() : '') + fn();
   }
 
@@ -988,7 +991,7 @@
       case 'staff': {
         const v = value || { mode: 'all', tags: [], ids: [] };
         const tags = allTags();
-        return wrap('<select name="' + name + '__mode">' + [['all', '全員'], ['depts', '部署を選ぶ（複数なら合わせて数える）'], ['empTypes', '雇用区分を選ぶ（嘱託職員など）'], ['tags', 'タグを持つ職員'], ['notTags', 'タグを持たない職員'], ['deptLeaders', '部署の指導者（「職員」タブで指導者に印を付けた人）'], ['staff', '職員を個別に選ぶ']]
+        return wrap('<select name="' + name + '__mode">' + [['all', '全員'], ['depts', '部署を選ぶ（複数なら合わせて数える）'], ['empTypes', '雇用区分を選ぶ（嘱託職員など）'], ['tags', 'タグを持つ職員'], ['notTags', 'タグを持たない職員'], ['deptLeaders', '部署の指導者（「職員」タブで指導者に印を付けた人）'], ['master', 'マスタの項目を選ぶ（資格など。「マスタ」タブで作成）'], ['staff', '職員を個別に選ぶ']]
           .map(([k, l]) => '<option value="' + k + '"' + (v.mode === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
           '<div class="chips sel-tags">' + (tags.length ? tags.map((t) => '<label class="check-inline"><input type="checkbox" name="' + name + '__tags" value="' + esc(t) + '"' + ((v.tags || []).includes(t) ? ' checked' : '') + '> ' + esc(t) + '</label>').join('')
             : '<span class="hint">タグがまだありません。「職員」タブで職員にタグ（例: 新人、経験者）を付けると選べます。</span>') + '</div>' +
@@ -996,6 +999,8 @@
             : '<span class="hint">部署がまだありません。「部署」タブで登録してください。</span>') + '</div>' +
           '<div class="chips sel-emptypes">' + (state.empTypes.length ? state.empTypes.map((d) => '<label class="check-inline"><input type="checkbox" name="' + name + '__empTypes" value="' + esc(d.id) + '"' + ((v.empTypes || []).includes(d.id) ? ' checked' : '') + '> ' + esc(d.name) + '</label>').join('')
             : '<span class="hint">雇用区分がまだありません。「職員」タブで登録してください。</span>') + '</div>' +
+          '<div class="sel-masters">' + (state.masters.length ? state.masters.map((m) => '<div class="chips"><small>' + esc(m.name) + ':</small> ' + (m.items.length ? m.items.map((it) => { const k = m.id + ':' + it.id; return '<label class="check-inline"><input type="checkbox" name="' + name + '__items" value="' + esc(k) + '"' + ((v.items || []).includes(k) ? ' checked' : '') + '> ' + esc(it.name) + '</label>'; }).join('') : '<small class="hint">項目がありません</small>') + '</div>').join('') + '<p class="hint">選んだ項目のどれか1つでも持っている職員が対象です。</p>'
+            : '<span class="hint">マスタがまだありません。「マスタ」タブで作成してください。</span>') + '</div>' +
           '<div class="chips sel-staff">' + state.staff.map((s) => '<label class="check-inline"><input type="checkbox" name="' + name + '__ids" value="' + esc(s.id) + '"' + ((v.ids || []).includes(s.id) ? ' checked' : '') + '> ' + esc(s.name) + '</label>').join('') + '</div>');
       }
       default:
@@ -1031,7 +1036,7 @@
         case 'days': params[pd.key] = { kind: fd.get(name + '__kind') || 'any', dows: fd.getAll(name + '__dows').map(Number) }; break;
         case 'namedDates': params[pd.key] = parseCustomHolidays(String(fd.get(name) || '')).out; break;
         case 'dates': params[pd.key] = String(fd.get(name) || '').split(/[\s,、]+/).map((s) => s.trim()).filter((s) => /^(\d{4}-)?\d{2}-\d{2}$/.test(s)); break;
-        case 'staff': params[pd.key] = { mode: fd.get(name + '__mode') || 'all', tags: fd.getAll(name + '__tags'), ids: fd.getAll(name + '__ids'), depts: fd.getAll(name + '__depts'), empTypes: fd.getAll(name + '__empTypes') }; break;
+        case 'staff': params[pd.key] = { mode: fd.get(name + '__mode') || 'all', tags: fd.getAll(name + '__tags'), ids: fd.getAll(name + '__ids'), depts: fd.getAll(name + '__depts'), empTypes: fd.getAll(name + '__empTypes'), items: fd.getAll(name + '__items') }; break;
         default: break;
       }
     }
@@ -1053,6 +1058,7 @@
         row.querySelector('.sel-staff').hidden = mode.value !== 'staff';
         row.querySelector('.sel-depts').hidden = !(mode.value === 'depts' || mode.value === 'deptLeaders');
         row.querySelector('.sel-emptypes').hidden = mode.value !== 'empTypes';
+        row.querySelector('.sel-masters').hidden = mode.value !== 'master';
       }
     });
     // 項目の定義に showIf(params) があれば、条件に合うときだけ表示する
@@ -1119,7 +1125,7 @@
       '<p class="hint">チェックを外した勤務区分には割り当てません。<b>勤務の制限</b>で「夜勤免除」「休日日勤免除」「夜勤は月1回のみ」「休日日勤のみ」などを選ぶと、左のチェックと「夜勤 月上限」がまとめて設定されます（休日日勤のみ＝夜勤免除と同じ設定です）。「夜勤 月上限」は平日夜勤と休日夜勤を合わせた回数、「月上限」はすべての当直を合わせた回数で、空欄なら上限なし。<b>タグ</b>は部門や経験など、条件の対象を決めるのに使います（読点やカンマで区切って複数可。例: 病理、新人）。' +
       '<b>出勤曜日</b>: チェックのない日には当直（夜勤・休日日勤）を入れません（勤務の始まる日で判定。「祝」は祝日・施設の休日）。平日の通常勤務と連続勤務の計算にも使います。既定は全職員 月〜金、正職員だけ土日祝も出勤日です（雇用区分を選ぶと区分の既定が入ります）。</p>' +
       '<div class="table-wrap"><table class="staff"><thead><tr><th>名前</th>' + TYPES.map((t) => '<th>' + esc(t.label) + '</th>').join('') +
-      '<th>勤務の制限</th><th>夜勤<br>月上限</th><th>月上限</th><th>部署</th><th>指導者</th><th>雇用区分</th><th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
+      '<th>勤務の制限</th><th>夜勤<br>月上限</th><th>月上限</th><th>部署</th><th>指導者</th><th>雇用区分</th>' + state.masters.map((m) => '<th>' + esc(m.name) + '</th>').join('') + '<th>タグ</th><th>出勤曜日</th><th>在籍</th><th></th></tr></thead><tbody>';
     state.staff.forEach((p, idx) => {
       const dows = p.workDows || DEFAULT_WORK_DOWS;
       html += '<tr' + (p.active ? '' : ' class="inactive"') + '>' +
@@ -1131,6 +1137,7 @@
         '<td>' + deptSelect(p) + '</td>' +
         '<td class="center"><input type="checkbox" data-field="leader" data-staff="' + esc(p.id) + '"' + (p.leader ? ' checked' : '') + ' aria-label="指導者"></td>' +
         '<td>' + empTypeSelect(p) + '</td>' +
+        state.masters.map((m) => '<td>' + masterPicker(m, p) + '</td>').join('') +
         '<td><input type="text" class="tags-input" value="' + esc((p.tags || []).join('、')) + '" data-field="tags" data-staff="' + esc(p.id) + '" aria-label="タグ"></td>' +
         '<td class="nowrap dows">' + DOW_ORDER.map((d) => '<label title="' + (d === 7 ? '祝日・施設の休日' : DOW[d] + '曜') + '"><input type="checkbox" data-field="dow" data-dow="' + d + '" data-staff="' + esc(p.id) + '"' + (dows.includes(d) ? ' checked' : '') + '>' + dowLabel(d) + '</label>').join('') + '</td>' +
         '<td class="center"><input type="checkbox" data-field="active" data-staff="' + esc(p.id) + '"' + (p.active ? ' checked' : '') + ' aria-label="在籍"></td>' +
@@ -1212,6 +1219,69 @@
         '<button type="button" class="btn small danger" data-action="delete-emptype" data-emp="' + esc(d.id) + '">削除</button></td></tr>').join('') + '</tbody></table>';
     }
     return html + '</section>';
+  }
+
+  // ---------------- マスタ（施設で自由に作る分類） ----------------
+  const newMid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  function masterById(id) { return (state.masters || []).find((m) => m.id === id); }
+  function splitLines(t) { return [...new Set(String(t || '').split(/[\n、,，]+/).map((x) => x.trim()).filter(Boolean))]; }
+  /** 職員の行で、そのマスタの項目を選ぶ部品（1つだけ: 選択欄／複数: チェック） */
+  function masterPicker(m, p) {
+    const cur = (p.attrs && p.attrs[m.id]) || [];
+    if (m.multi) return '<div class="chips">' + m.items.map((it) => '<label class="check-inline"><input type="checkbox" data-field="attr" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '" data-staff="' + esc(p.id) + '"' + (cur.includes(it.id) ? ' checked' : '') + '> ' + esc(it.name) + '</label>').join('') + '</div>';
+    return '<select data-field="attr" data-master="' + esc(m.id) + '" data-staff="' + esc(p.id) + '" aria-label="' + esc(m.name) + '"><option value="">（なし）</option>' +
+      m.items.map((it) => '<option value="' + esc(it.id) + '"' + (cur.includes(it.id) ? ' selected' : '') + '>' + esc(it.name) + '</option>').join('') + '</select>';
+  }
+  function renderMasters() {
+    const ms = state.masters;
+    let html = '<section class="card wide"><h2>マスタを作る</h2>' +
+      '<p class="hint">部署・雇用区分のほかに、施設で使う分類（マスタ）を自由に作れます。例: 「資格」（細胞検査士・認定輸血検査技師…）、「経験」（新人・2年目・中堅…）、「担当」（切り出し・細胞診…）。' +
+      '作ったマスタは「職員」タブに列として出るので、職員ごとに選びます。「条件」の「対象の職員」で<b>マスタの項目を選ぶ</b>にすると、条件に使えます（例: 細胞検査士を平日の日勤に1人以上／新人は休日夜勤に入れない）。</p>' +
+      '<div class="master-new"><label>マスタの名前 <input type="text" id="new-master-name" placeholder="例: 資格"></label>' +
+      '<label>項目（1行に1つ。あとから追加もできます）<textarea id="new-master-items" rows="3" placeholder="例）&#10;細胞検査士&#10;認定輸血検査技師"></textarea></label>' +
+      '<label class="check-inline"><input type="checkbox" id="new-master-multi"> 1人が複数の項目を持てる（資格など）</label>' +
+      '<div><button type="button" class="btn primary" data-action="master-add">マスタを作る</button></div></div></section>';
+    ms.forEach((m, mi) => {
+      const used = (it) => state.staff.filter((p) => ((p.attrs || {})[m.id] || []).includes(it.id)).length;
+      html += '<section class="card wide master-card"><div class="master-head"><input type="text" class="master-name" value="' + esc(m.name) + '" data-master-field="name" data-master="' + esc(m.id) + '" aria-label="マスタの名前">' +
+        '<label class="check-inline"><input type="checkbox" data-master-field="multi" data-master="' + esc(m.id) + '"' + (m.multi ? ' checked' : '') + '> 1人が複数の項目を持てる</label>' +
+        '<span class="spacer"></span>' +
+        '<button type="button" class="btn small ghost" data-action="master-move" data-dir="-1" data-master="' + esc(m.id) + '"' + (mi === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
+        '<button type="button" class="btn small ghost" data-action="master-move" data-dir="1" data-master="' + esc(m.id) + '"' + (mi === ms.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
+        '<button type="button" class="btn small danger" data-action="master-delete" data-master="' + esc(m.id) + '">このマスタを削除</button></div>';
+      if (m.items.length) {
+        html += '<table class="depts"><thead><tr><th>項目</th><th>職員</th><th></th></tr></thead><tbody>' + m.items.map((it, i) =>
+          '<tr><td><input type="text" value="' + esc(it.name) + '" data-master-field="item" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '" aria-label="項目名"></td>' +
+          '<td class="num">' + used(it) + '名</td>' +
+          '<td class="nowrap"><button type="button" class="btn small ghost" data-action="item-move" data-dir="-1" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
+          '<button type="button" class="btn small ghost" data-action="item-move" data-dir="1" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '"' + (i === m.items.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
+          '<button type="button" class="btn small danger" data-action="item-delete" data-master="' + esc(m.id) + '" data-item="' + esc(it.id) + '">削除</button></td></tr>').join('') + '</tbody></table>';
+      } else html += '<p class="hint">項目がまだありません。</p>';
+      html += '<div class="inline-add"><textarea rows="1" data-item-new="' + esc(m.id) + '" placeholder="追加する項目（複数なら1行に1つ）" aria-label="追加する項目"></textarea> <button type="button" class="btn small primary" data-action="item-add" data-master="' + esc(m.id) + '">項目を追加</button></div>';
+      if (state.staff.length && m.items.length) {
+        html += '<details class="master-assign"' + (ui.openMaster === m.id ? ' open' : '') + ' data-master-assign="' + esc(m.id) + '"><summary>職員に割り当てる（「職員」タブの「' + esc(m.name) + '」列と同じ）</summary><div class="dept-assign">' +
+          state.staff.map((p) => '<div class="dept-assign-item"><span>' + esc(p.name) + '</span>' + masterPicker(m, p) + '</div>').join('') + '</div></details>';
+      }
+      html += '</section>';
+    });
+    return html;
+  }
+  /** マスタや項目を消したとき、職員の割り当てと条件の対象から取り除く */
+  function purgeMasterRefs(masterId, itemId) {
+    for (const p of state.staff) {
+      if (!p.attrs || !p.attrs[masterId]) continue;
+      if (itemId) p.attrs[masterId] = p.attrs[masterId].filter((x) => x !== itemId); else p.attrs[masterId] = [];
+      if (!p.attrs[masterId].length) delete p.attrs[masterId];
+    }
+    const prefix = masterId + ':';
+    let off = 0;
+    for (const r of state.rules) for (const v of Object.values(r.params || {})) {
+      if (!v || typeof v !== 'object' || !Array.isArray(v.items) || !v.items.length) continue;
+      v.items = v.items.filter((k) => itemId ? k !== prefix + itemId : !k.startsWith(prefix));
+      // 対象が空になった条件は、誰も当てはまらず誤った警告になるので無効にする
+      if (v.mode === 'master' && !v.items.length && r.enabled !== false) { r.enabled = false; off++; }
+    }
+    if (off) toast('対象の項目がなくなった条件 ' + off + ' 件を無効にしました（「条件」タブで確認できます）');
   }
 
   // ---------------- 部署 ----------------
@@ -2001,6 +2071,58 @@
         toast(n ? n + '名追加しました' : '名前を入力してください');
         break;
       }
+      case 'master-add': {
+        const name = document.getElementById('new-master-name').value.trim();
+        if (!name) { toast('マスタの名前を入れてください'); return; }
+        const items = splitLines(document.getElementById('new-master-items').value).map((n) => ({ id: newMid('i'), name: n }));
+        state.masters.push({ id: newMid('m'), name, multi: document.getElementById('new-master-multi').checked, items });
+        save(); render(); toast('「' + name + '」を作りました。「職員」タブの列で職員ごとに選べます');
+        break;
+      }
+      case 'master-delete': {
+        const m = masterById(b.dataset.master);
+        if (!m || !confirm('マスタ「' + m.name + '」を削除しますか？\n職員への割り当てと、条件の対象からも外れます。')) return;
+        purgeMasterRefs(m.id, null);
+        state.masters = state.masters.filter((x) => x !== m);
+        afterRulesChanged();
+        break;
+      }
+      case 'master-move': {
+        const i = state.masters.findIndex((x) => x.id === b.dataset.master), j = i + Number(b.dataset.dir);
+        if (i < 0 || j < 0 || j >= state.masters.length) return;
+        [state.masters[i], state.masters[j]] = [state.masters[j], state.masters[i]];
+        save(); render();
+        break;
+      }
+      case 'item-add': {
+        const m = masterById(b.dataset.master);
+        const ta = document.querySelector('[data-item-new="' + CSS.escape(b.dataset.master) + '"]');
+        if (!m || !ta) return;
+        const have = new Set(m.items.map((x) => x.name));
+        const add = splitLines(ta.value).filter((n) => !have.has(n));
+        if (!add.length) { toast('追加する項目を入れてください'); return; }
+        m.items.push(...add.map((n) => ({ id: newMid('i'), name: n })));
+        save(); render();
+        break;
+      }
+      case 'item-delete': {
+        const m = masterById(b.dataset.master);
+        const it = m && m.items.find((x) => x.id === b.dataset.item);
+        if (!it || !confirm('項目「' + it.name + '」を削除しますか？\n職員への割り当てと、条件の対象からも外れます。')) return;
+        purgeMasterRefs(m.id, it.id);
+        m.items = m.items.filter((x) => x !== it);
+        afterRulesChanged();
+        break;
+      }
+      case 'item-move': {
+        const m = masterById(b.dataset.master);
+        if (!m) return;
+        const i = m.items.findIndex((x) => x.id === b.dataset.item), j = i + Number(b.dataset.dir);
+        if (i < 0 || j < 0 || j >= m.items.length) return;
+        [m.items[i], m.items[j]] = [m.items[j], m.items[i]];
+        save(); render();
+        break;
+      }
       case 'add-emptype': case 'preset-emptype': {
         const names = b.dataset.action === 'preset-emptype' ? EMP_PRESET : [document.getElementById('new-emptype').value];
         const before = state.empTypes.length;
@@ -2208,6 +2330,20 @@
       save(); render();
       return;
     }
+    if (el.dataset.masterField) {
+      const m = masterById(el.dataset.master);
+      if (!m) return;
+      const f = el.dataset.masterField;
+      if (f === 'name' && el.value.trim()) m.name = el.value.trim();
+      if (f === 'multi') {
+        m.multi = el.checked;
+        // 1つだけに戻すときは、複数持っている職員の最初の1つだけを残す
+        if (!m.multi) for (const p of state.staff) if (p.attrs && (p.attrs[m.id] || []).length > 1) p.attrs[m.id] = p.attrs[m.id].slice(0, 1);
+      }
+      if (f === 'item') { const it = m.items.find((x) => x.id === el.dataset.item); if (it && el.value.trim()) it.name = el.value.trim(); }
+      save(); render();
+      return;
+    }
     if (el.dataset.deptField) {
       const d = deptById(el.dataset.dept);
       if (d && el.value.trim()) d.name = el.value.trim();
@@ -2252,6 +2388,19 @@
       if (el.dataset.field === 'type') p.types[el.dataset.type] = el.checked;
       if (el.dataset.field === 'active') p.active = el.checked;
       if (el.dataset.field === 'leader') p.leader = el.checked;
+      if (el.dataset.field === 'attr') {
+        if (el.closest('.master-assign')) ui.openMaster = el.dataset.master;
+        const m = masterById(el.dataset.master);
+        if (m) {
+          p.attrs = p.attrs || {};
+          if (m.multi) {
+            const set = new Set(p.attrs[m.id] || []);
+            if (el.checked) set.add(el.dataset.item); else set.delete(el.dataset.item);
+            p.attrs[m.id] = m.items.map((d) => d.id).filter((id) => set.has(id));
+          } else p.attrs[m.id] = el.value ? [el.value] : [];
+          if (!p.attrs[m.id].length) delete p.attrs[m.id];
+        }
+      }
       if (el.dataset.field === 'max') p.maxPerMonth = el.value === '' ? null : Math.max(0, Number(el.value));
       if (el.dataset.field === 'nightMax') p.nightMax = el.value === '' ? null : Math.max(0, Number(el.value));
       if (el.dataset.field === 'dutyPreset') applyDutyPreset(p, el.value);

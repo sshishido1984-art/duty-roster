@@ -187,6 +187,13 @@
    *   priorCounts: {staffId: {weekdayNight, holidayDay, holidayNight}} … 累計
    * }
    */
+  /** 施設で作ったマスタの項目名（k = 'マスタid:項目id'） */
+  function masterItemName(masters, k) {
+    const x = String(k).indexOf(':');
+    const m = (masters || []).find((d) => d.id === String(k).slice(0, x));
+    const it = m && (m.items || []).find((d) => d.id === String(k).slice(x + 1));
+    return it ? it.name : '（削除済みの項目）';
+  }
   function compileRules(rules) {
     const out = [];
     for (const r of rules || []) {
@@ -349,6 +356,7 @@
       staffName: (id) => { const p = ctx.staffById.get(id); return p ? p.name : '（削除済み）'; },
       empTypeName: (id) => { const d = (ctx.input.empTypes || []).find((x) => x.id === id); return d ? d.name : '（削除済みの区分）'; },
       deptName: (id) => { const d = (ctx.input.departments || []).find((x) => x.id === id); return d ? d.name : '（削除済みの部署）'; },
+      masterItemName: (k) => masterItemName(ctx.input.masters, k),
       /** その職員の勤務一覧（前月・翌月の確定分を含む）[{key,date,dayNum,type,day,external?}] */
       list: (id) => { const l = st.byStaff.get(id) || []; return has ? l.filter((a) => !ignore.has(a.key)) : l; },
       /** その職員の今月の勤務一覧 */
@@ -992,6 +1000,6 @@
     SHIFT_TYPES, TYPE_IDS, DOW_JA, defaultSettings, defaultRules, shiftCountRules, withNewYear, NEW_YEAR_OFF, effectiveSettings, shiftTimes, personalSchedule,
     ymd, ymKey, daysInMonth, addMonths, toDayNum, fromDayNum,
     classifyDay, buildDays, buildSlots, typesForDay,
-    generate, validate, candidateReasons, recomputeCompOffs,
+    generate, validate, candidateReasons, recomputeCompOffs, masterItemName,
   };
 });
