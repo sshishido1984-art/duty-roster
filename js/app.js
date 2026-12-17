@@ -1612,10 +1612,15 @@
     if (ui.lockUntil && Date.now() < ui.lockUntil) { toast('続けて間違えたため、' + Math.ceil((ui.lockUntil - Date.now()) / 1000) + '秒待ってからやり直してください'); return true; }
     return false;
   }
-  function loginFailed() {
+  function loginFailed(msg) {
     ui.fails = (ui.fails || 0) + 1;
     if (ui.fails >= 5) { ui.lockUntil = Date.now() + 30000; ui.fails = 0; }
-    toast('ログインIDかPIN（パスワード）が違います');
+    toast(msg || 'ログインIDかPIN（パスワード）が違います');
+    if (msg && memberMode()) { ui.loginMsg = msg; render(); }
+  }
+  function pkgTime(pkg) {
+    const t = new Date((pkg && pkg.at) || 0);
+    return (t.getMonth() + 1) + '/' + t.getDate() + ' ' + t.getHours() + ':' + String(t.getMinutes()).padStart(2, '0');
   }
 
   function renderSessionBar() {
@@ -1633,7 +1638,7 @@
   function loginForm(title, note) {
     return '<section class="card login-card"><h2>' + title + '</h2>' + (note || '') +
       '<form data-form="staff-login" autocomplete="off"><label>ログインID<input type="text" name="lid" required autocapitalize="characters" placeholder="例: YT"></label>' +
-      '<label>PIN（4桁）<input type="password" name="pin" required inputmode="numeric" pattern="[0-9]{4}" maxlength="4"></label>' +
+      '<label>PIN（4桁）<input type="password" name="pin" required inputmode="numeric" autocomplete="off" maxlength="8"></label>' +
       '<button type="submit" class="btn primary">ログイン</button></form>';
   }
   function renderLogin() {
@@ -1766,8 +1771,14 @@
     const pkg = member.pkg;
     const me = memberMe();
     const issued = new Date(pkg.at || 0);
-    const info = '<p class="hint">' + issued.getFullYear() + '/' + (issued.getMonth() + 1) + '/' + issued.getDate() + ' に管理者から受け取ったデータです。' + (pkg.msg ? '<br><b>管理者から:</b> ' + esc(pkg.msg) : '') + '</p>';
-    if (!me) return loginForm('職員用ログイン', info + '<p class="hint">管理者から受け取ったログインIDとPINを入れてください。</p>') + '</section>';
+    const info = '<p class="hint">' + issued.getFullYear() + '/' + pkgTime(pkg) + ' に管理者が作ったリンクのデータです。' + (pkg.msg ? '<br><b>管理者から:</b> ' + esc(pkg.msg) : '') + '</p>';
+    if (!me) {
+      return loginForm('職員用ログイン', info + '<p class="hint">管理者から受け取ったログインIDとPINを入れてください。</p>' + (ui.loginMsg ? '<p class="bad-text">' + esc(ui.loginMsg) + '</p>' : '')) +
+        '<details class="admin-login"><summary>ログインできないとき（新しいリンクを読み込む）</summary>' +
+        '<p class="hint">リンクを開いても上の日時が変わらないときは、新しいリンク全体をここに貼り付けて「読み込む」を押してください。</p>' +
+        '<textarea id="join-paste" class="code-box" rows="3" placeholder="https://…#join=z…"></textarea>' +
+        '<div class="btn-row"><button type="button" class="btn small primary" data-action="join-paste">読み込む</button></div></details></section>';
+    }
     const yms = Object.keys(pkg.months || {}).sort();
     if (!ui.mym || !pkg.months[ui.mym]) ui.mym = yms[yms.length - 1];
     const ym = ui.mym, mo = pkg.months[ym];
@@ -1954,11 +1965,20 @@
     render();
   }
 
-  async function handleJoin() {
-    const h = location.hash || '';
-    if (!h.startsWith('#' + A.JOIN_KEY)) return;
-    const code = decodeURIComponent(h.slice(1 + A.JOIN_KEY.length));
-    history.replaceState(null, '', location.pathname + location.search);
+  async function handleJoin(pasted) {
+    let code;
+    if (typeof pasted === 'string') {
+      const t = pasted.trim();
+      const i = t.indexOf(A.JOIN_KEY);
+      code = decodeURIComponent((i >= 0 ? t.slice(i + A.JOIN_KEY.length) : t).replace(/\s+/g, ''));
+      if (!code) return;
+    } else {
+      const h = location.hash || '';
+      if (!h.startsWith('#' + A.JOIN_KEY)) return;
+      code = decodeURIComponent(h.slice(1 + A.JOIN_KEY.length));
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+    ui.loginMsg = '';
     if (state.staff.length) {
       alert('この端末には管理者用のデータ（職員 ' + state.staff.length + '名）があるため、職員用のリンクは読み込みません。\n職員用のリンクは、職員それぞれの端末で開いてください（管理者が試すときは、ブラウザのシークレットウィンドウで開けます）。');
       return;
@@ -1981,6 +2001,7 @@
     const act = b.dataset.action;
     switch (act) {
       case 'logout': setSession(null); ui.tab = 'roster'; ui.issued = null; render(); return true;
+      case 'join-paste': { const el = document.getElementById('join-paste'); if (el && el.value.trim()) handleJoin(el.value); return true; }
       case 'my-req': {
         if (memberMode()) {
           const me = memberMe(); if (!me) return true;
@@ -2103,10 +2124,16 @@
       else loginFailed();
       return;
     }
-    const lid = A.normId(fd.get('lid')), pin = String(fd.get('pin') || '');
+    // 全角の数字・空白が入っても通す（スマホの日本語キーボード対策）
+    const lid = A.normId(fd.get('lid')), pin = String(fd.get('pin') || '').normalize('NFKC').replace(/\s+/g, '');
     if (memberMode()) {
       const me = member.pkg.staff.find((x) => A.normId(x.lid) === lid && x.ph === A.pinHash(x.id, pin));
-      if (me) { ui.fails = 0; setSession({ role: 'member', staffId: me.id }); ui.mtab = 'wish'; render(); } else loginFailed();
+      if (me) { ui.fails = 0; setSession({ role: 'member', staffId: me.id }); ui.mtab = 'wish'; render(); return; }
+      // この端末に入っているリンクのデータが古い・違うときに分かるように、どちらが合わないかを出す
+      const byId = member.pkg.staff.find((x) => A.normId(x.lid) === lid);
+      loginFailed(byId
+        ? 'PINが違います。管理者がPINを発行し直した場合は、新しいリンクを開き直してください（この端末のデータ: ' + pkgTime(member.pkg) + ' 作成）'
+        : 'このログインIDの人は、この端末に入っているリンク（' + pkgTime(member.pkg) + ' 作成）にいません。新しいリンクを開き直してください');
       return;
     }
     const p = state.staff.find((x) => x.active && x.pinHash && A.normId(x.loginId) === lid && x.pinHash === A.pinHash(x.id, pin));
@@ -2625,4 +2652,6 @@
   });
   render();
   handleJoin();
+  // すでにアプリを開いているタブで新しいリンクを開くと、ページは読み直されずに # 以降だけが変わる。そのときも読み込む
+  window.addEventListener('hashchange', () => handleJoin());
 })();
