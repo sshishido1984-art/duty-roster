@@ -515,7 +515,7 @@ const HOLIDAY_CASES = {
 };
 test('土曜夜勤は代休2日・日曜日勤1日・金曜夜勤1日・日曜夜勤1日・平日夜勤0日', () => {
   const rules = withRules([]).filter((r) => r.type !== 'consecutiveWork')
-    .map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { before: 0 }) }) : r)); // 勤務の後にだけ取る
+    .map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { deadline: 'days', before: 0 }) }) : r)); // 勤務の後にだけ取る
   const r = S.recomputeCompOffs(baseInput({ rules, assignments: HOLIDAY_CASES }));
   assert.deepStrictEqual(compOffCount(r), { p0: 2, p1: 1, p2: 1, p3: 1 });
   assert.deepStrictEqual(r.compOffNotes, []);
@@ -535,11 +535,12 @@ test('「夜勤明けの日を数える」をオフにすると、土曜夜勤�
   assert.deepStrictEqual(compOffCount(r), { p0: 1, p1: 1, p3: 1 });
 });
 test('休日勤務の代休が入っていなければ、チェック結果に必須の違反として出る', () => {
-  const v = S.validate(baseInput({ assignments: { '2026-12-05|holidayNight': 'p0' } }));
+  const days30 = S.defaultRules({}).map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { deadline: 'days' }) }) : r));
+  const v = S.validate(baseInput({ rules: days30, assignments: { '2026-12-05|holidayNight': 'p0' } }));
   // 12/5(土)夜勤 → 期限（30日後）は翌月なので「注意」。期限が今月内なら必須の違反
   const soft = v.issues.filter((i) => i.level === 'soft' && i.message.includes('代休が入っていません'));
   assert.strictEqual(soft.length, 2, JSON.stringify(v.issues.map((i) => i.message)));
-  const rules7 = S.defaultRules({}).map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { after: 7 }) }) : r));
+  const rules7 = S.defaultRules({}).map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { deadline: 'days', after: 7 }) }) : r));
   const v7 = S.validate(baseInput({ rules: rules7, assignments: { '2026-12-05|holidayNight': 'p0' } }));
   assert.strictEqual(v7.issues.filter((i) => i.level === 'error' && i.message.includes('代休が入っていません')).length, 2);
   const r = S.recomputeCompOffs(baseInput({ assignments: { '2026-12-05|holidayNight': 'p0' } }));
@@ -550,7 +551,7 @@ test('月末の土曜夜勤で今月に置けない分は、翌月の作成時�
   // 12/26(土)夜勤。12/28〜31 を「休」にして今月内に代休を置けなくする
   const leave = { p0: ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31'] };
   // 代休を勤務の後にだけ取る設定（before 0）で確かめる
-  const after0 = withRules([]).map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { before: 0 }) }) : r));
+  const after0 = withRules([]).map((r) => (r.type === 'holidayCompOff' ? Object.assign(r, { params: Object.assign({}, r.params, { deadline: 'days', before: 0 }) }) : r));
   const dec = S.recomputeCompOffs(baseInput({ leave, rules: after0, assignments: { '2026-12-26|holidayNight': 'p0' } }));
   // 土曜夜勤の分は今月内には入らない
   assert.ok(!(dec.compOff.p0 || []).some((c) => c.date > '2026-12-26'));
@@ -625,7 +626,7 @@ test('代休は休日勤務で発生した日数だけ。連続勤務は、そ�
 });
 test('連続勤務の条件で「代休を追加する」をオンにすると、足りない分を追加する', () => {
   const rules = withRules([]).map((r) => {
-    if (r.type === 'holidayCompOff') return Object.assign(r, { params: Object.assign({}, r.params, { before: 0 }) });
+    if (r.type === 'holidayCompOff') return Object.assign(r, { params: Object.assign({}, r.params, { deadline: 'days', before: 0 }) });
     if (r.type === 'consecutiveWork') return Object.assign(r, { params: Object.assign({}, r.params, { extraCompOff: true }) });
     return r;
   });
@@ -634,6 +635,23 @@ test('連続勤務の条件で「代休を追加する」をオンにすると�
   assert.strictEqual(off.compOff.p0.length, 2, '追加しない: ' + JSON.stringify(off.compOff.p0));
   const on = S.recomputeCompOffs(baseInput({ rules, assignments: asg }));
   assert.strictEqual(on.compOff.p0.length, 3, '追加する: ' + JSON.stringify(on.compOff.p0));
+});
+test('既定: 休日勤務の代休は発生した月のうちに取る（勤務の前の日でもよい・翌月には回さない）', () => {
+  const rules = withRules([]).filter((r) => r.type !== 'consecutiveWork');
+  assert.strictEqual(rules.find((r) => r.type === 'holidayCompOff').params.deadline, 'monthAny');
+  // 12/26(土)夜勤 → 土・日の2日分。12/28〜31 を年休にしても、勤務の前（12/1〜25）に置ける
+  const leave = { p0: ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31'] };
+  const asg = { '2026-12-26|holidayNight': 'p0' };
+  const r = S.recomputeCompOffs(baseInput({ leave, rules, assignments: asg }));
+  assert.strictEqual(r.compOff.p0.length, 2, JSON.stringify(r.compOff));
+  assert.ok(r.compOff.p0.every((c) => c.date >= '2026-12-01' && c.date < '2026-12-26'), JSON.stringify(r.compOff.p0));
+  // 職員が月初の日（勤務より前）を「代」で選んでも、期限内として数える
+  const v = S.validate(baseInput({ rules, settings: { cumulativeScope: 'none', compOffMode: 'wish' }, assignments: asg,
+    compOff: { p0: [{ date: '2026-12-02', auto: false }, { date: '2026-12-03', auto: false }] } }));
+  assert.ok(!v.issues.some((i) => /代休/.test(i.message)), JSON.stringify(v.issues.filter((i) => /代休/.test(i.message)).map((i) => i.message)));
+  // 翌月の日は、12月の勤務の代休にならない
+  const v2 = S.validate(baseInput({ rules, settings: { cumulativeScope: 'none', compOffMode: 'wish' }, assignments: { '2026-12-26|holidayDay': 'p0' } }));
+  assert.ok(v2.issues.some((i) => /まだ決まっていません（期限 12\/31/.test(i.message)), JSON.stringify(v2.issues.map((i) => i.message)));
 });
 test('汎用設定: 期限「同じ月のうち」・勤務の前にも取れる', () => {
   const mk = (extra) => withRules([]).filter((r) => r.type !== 'consecutiveWork')

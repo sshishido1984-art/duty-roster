@@ -680,13 +680,14 @@
         { value: 'perShift', label: '勤務1回ごと（入り・明けのどちらかが休みの日なら1回分）' },
       ] },
       { key: 'amount', label: '1日（1回）あたりの代休の日数', type: 'int', min: 1, max: 5, default: 1 },
-      { key: 'deadline', label: '代休を取る期限', type: 'select', default: 'days', options: [
+      { key: 'deadline', label: '代休を取る時期', type: 'select', default: 'monthAny', options: [
+        { value: 'monthAny', label: '勤務と同じ月のうち（勤務の前の日でも後の日でもよい）' },
         { value: 'days', label: '勤務の後、決めた日数以内' },
-        { value: 'month', label: '勤務と同じ月のうち' },
+        { value: 'month', label: '勤務と同じ月のうち（勤務の後の日）' },
         { value: 'nextMonth', label: '勤務の翌月末まで' },
       ] },
       { key: 'after', label: '期限の日数（勤務の何日後まで）', type: 'int', min: 1, max: 90, default: 30, showIf: (p) => p.deadline === 'days' },
-      { key: 'before', label: '勤務の前に取ってもよい日数', type: 'int', min: 0, max: 60, default: 0, help: '0 = 勤務の後にだけ取る。例えば 7 にすると、勤務の7日前から代休にできます' },
+      { key: 'before', label: '勤務の前に取ってもよい日数', type: 'int', min: 0, max: 60, default: 0, showIf: (p) => p.deadline !== 'monthAny', help: '0 = 勤務の後にだけ取る。例えば 7 にすると、勤務の7日前から代休にできます' },
       { key: 'types', label: '対象の勤務', type: 'types' },
       STAFF_PARAM,
     ],
@@ -695,9 +696,10 @@
       const kinds = OFF_KINDS.filter((k) => sel.includes(k.value) || (k.value === 'holiday' && LEGACY_OFF_KINDS.some((x) => sel.includes(x))))
         .map((k) => k.label.replace(/（.*）/, '')).concat(describeDays(p.dayFilter) ? ['（' + describeDays(p.dayFilter) + 'のみ）'] : []);
       const when = [p.countStart ? '開始日' : '', p.countAke ? '夜勤明けの日' : ''].filter(Boolean).join('・') || '（数える日なし）';
-      const dl = p.deadline === 'month' ? '同じ月のうちに' : p.deadline === 'nextMonth' ? '翌月末までに' : p.after + '日以内に';
+      const any = p.deadline === 'monthAny';
+      const dl = any ? '同じ月のうち（勤務の前でも後でもよい）に' : p.deadline === 'month' ? '同じ月のうちに' : p.deadline === 'nextMonth' ? '翌月末までに' : p.after + '日以内に';
       return describeStaff(p.staff, h) + 'の' + describeTypes(p.types) + 'で、' + when + 'が「' + (kinds.join('・') || '（未選択）') + '」なら、' +
-        (p.unit === 'perShift' ? '勤務1回' : '1日') + 'につき代休' + p.amount + '日を' + dl + (p.before > 0 ? '（' + p.before + '日前から）' : '') + '入れる';
+        (p.unit === 'perShift' ? '勤務1回' : '1日') + 'につき代休' + p.amount + '日を' + dl + (!any && p.before > 0 ? '（' + p.before + '日前から）' : '') + '入れる';
     },
     /** その職員に必要な代休 [{day, from, to, label}]（1件 = 代休1日。前月・翌月の確定分の勤務も含む） */
     compOffCredits(v, id, p) {
@@ -709,8 +711,9 @@
       const isOff = (d) => ((holiday && d.isHoliday) || (kinds.has('personal') && !d.isHoliday && !dows.includes(d.dow))) && matchDay(p.dayFilter, d);
       const out = [], seenDay = new Set();
       const push = (baseDn, d, what) => {
-        const to = p.deadline === 'month' ? monthEndNum(d.date, 0) : p.deadline === 'nextMonth' ? monthEndNum(d.date, 1) : baseDn + p.after;
-        const from = p.before > 0 ? baseDn - p.before : baseDn + 1;
+        const any = p.deadline === 'monthAny'; // 同じ月のうちなら、勤務の前でも後でもよい
+        const to = any || p.deadline === 'month' ? monthEndNum(d.date, 0) : p.deadline === 'nextMonth' ? monthEndNum(d.date, 1) : baseDn + p.after;
+        const from = any ? monthEndNum(d.date, -1) + 1 : p.before > 0 ? baseDn - p.before : baseDn + 1;
         for (let k = 0; k < p.amount; k++) {
           out.push({ day: baseDn, from, to, get label() { return md(d.date) + '（' + DOW_JA[d.dow] + '）の' + what + (p.amount > 1 ? '（' + (k + 1) + '日目）' : ''); } });
         }

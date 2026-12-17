@@ -457,3 +457,9 @@ td.pc.wish-miss::after { content: '!'; position: absolute; top: 0; right: 1px; f
 .code.wish-miss-demo { outline: 2px solid #d92d20; outline-offset: -2px; color: #d92d20; }
 .wish-miss-note { display: block; color: #b42318; margin-top: .3rem; }
 @media print { .wish-miss { display: none; } }
+
+/* みんなの希望: 自分の行は押して入力できる */
+table.wish-all td.editable { padding: 0; }
+table.wish-all .wa-btn { width: 100%; min-height: 1.9rem; border: 0; background: transparent; cursor: pointer; font: inherit; padding: 0; }
+table.wish-all .wa-btn:hover { background: rgba(31, 95, 191, .12); }
+table.wish-all .wa-btn:focus-visible { outline: 2px solid #1f5fbf; outline-offset: -2px; }

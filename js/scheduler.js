@@ -80,7 +80,7 @@
       R.createRule('spread', { weight: 1.5 }),
       R.createRule('wishes', { weight: 50 }),
       R.createRule('consecutiveWork', { params: { maxDays: 6, autoCompOff: true, countPostNight: true } }),
-      R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, after: 30, before: 6 } }),
+      R.createRule('holidayCompOff', { params: { countStart: true, countAke: true, deadline: 'monthAny', after: 30, before: 6 } }),
     ];
   }
 
