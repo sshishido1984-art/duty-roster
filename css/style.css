@@ -493,3 +493,16 @@ table.wish-all .wa-btn:focus-visible { outline: 2px solid #1f5fbf; outline-offse
 .staff-alert { border: 2px solid #d92d20; background: #fff1f0; border-radius: 8px; padding: .5rem .8rem; margin: .5rem 0 .8rem; color: #7a1a12; font-size: .88rem; }
 .staff-alert ul { margin: .3rem 0 .3rem 1.1rem; padding: 0; }
 .wc-day.alert { outline: 3px solid #d92d20; outline-offset: -3px; }
+
+/* 希望入力の画面に重ねる、割り当て済みの勤務 */
+.duty-badge { display: inline-block; font-size: .62rem; line-height: 1; font-weight: 700; padding: .12rem .22rem; border-radius: 3px; vertical-align: middle; margin-left: 1px; }
+.duty-badge.d-in { background: #26324f; color: #fff; }
+.duty-badge.d-ake { background: #dfe6f3; color: #26324f; }
+.duty-badge.d-day { background: #fbe7b4; color: #7a5300; }
+.requests td.req { position: relative; }
+.requests td.req .duty-badge { position: absolute; top: 1px; right: 1px; pointer-events: none; font-size: .55rem; padding: .08rem .16rem; }
+table.wish-all td { position: relative; }
+table.wish-all td .duty-badge { position: absolute; top: 1px; right: 1px; pointer-events: none; font-size: .55rem; padding: .08rem .16rem; }
+.wc-day { position: relative; }
+.wc-duty { position: absolute; top: .2rem; right: .2rem; display: flex; gap: 1px; }
+.wc-duty .duty-badge { font-size: .7rem; }

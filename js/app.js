@@ -534,6 +534,48 @@
     if (pm) for (const [k, id] of Object.entries(pm.assignments || {})) { const [date, type] = k.split('|'); add(date, type, id); }
     return out;
   }
+  /**
+   * 当直表で割り当てた勤務を、希望入力の画面に重ねて出すための表: 「職員ID|日付」→ [{m:'入'|'明'|'日', t:説明}]
+   * 入 = 夜勤（日をまたぐ勤務）の入り、明 = 夜勤明け、日 = 休日日勤など日中の勤務
+   */
+  function dutyOverlay(md) {
+    const out = new Map();
+    const put = (id, date, m, t) => { const k = id + '|' + date; if (!out.has(k)) out.set(k, []); out.get(k).push({ m, t }); };
+    const sd = state.settings.shiftDefs;
+    for (const [k, id] of Object.entries(md.assignments || {})) {
+      const [date, type] = k.split('|');
+      const d = sd[type];
+      if (!d) continue;
+      put(id, date, d.end <= d.start ? '入' : '日', TYPE_LABEL[type] + (d.end <= d.start ? '（入り）' : ''));
+    }
+    for (const [date, ids] of Object.entries(akeMap(md))) for (const id of ids) put(id, date, '明', '夜勤明け');
+    return out;
+  }
+  /** 配布リンクの勤務表（名前の表）から、同じ形の表を作る（職員の端末用） */
+  function dutyOverlayFromRoster(roster, people) {
+    const out = new Map();
+    if (!roster || !roster.head) return out;
+    const idByName = new Map((people || []).map((p) => [p.name, p.id]));
+    const akeCol = roster.head.indexOf('夜勤明け');
+    const night = roster.night || roster.head.map((h) => /夜/.test(h)); // 古いリンクは勤務の名前で判断
+    const put = (name, date, m, t) => { const id = idByName.get(name); if (!id) return; const k = id + '|' + date; if (!out.has(k)) out.set(k, []); out.get(k).push({ m, t }); };
+    for (const cells of roster.rows || []) {
+      const date = String(cells[0]);
+      cells.forEach((c, i) => {
+        if (i < 3 || !c || c === '-') return;
+        for (const name of String(c).split('・')) {
+          if (i === akeCol) put(name, date, '明', '夜勤明け');
+          else if (akeCol < 0 || i < akeCol) put(name, date, night[i] ? '入' : '日', roster.head[i] + (night[i] ? '（入り）' : ''));
+        }
+      });
+    }
+    return out;
+  }
+  function dutyBadges(list) {
+    return (list || []).map((x) => '<span class="duty-badge d-' + (x.m === '入' ? 'in' : x.m === '明' ? 'ake' : 'day') + '" title="' + esc(x.t) + '">' + x.m + '</span>').join('');
+  }
+  const DUTY_LEGEND = '<span class="duty-badge d-in">入</span> 夜勤の入り・<span class="duty-badge d-ake">明</span> 夜勤明け・<span class="duty-badge d-day">日</span> 休日日勤';
+
   function nightEnd() {
     const n = Object.values(state.settings.shiftDefs).find((d) => d.end <= d.start);
     return n ? n.end : '';
@@ -901,6 +943,7 @@
     const people = state.staff.filter((p) => p.active);
     const mode = ui.reqMode || 'cycle';
     const miss = wishMissMap(md);
+    const duty = dutyOverlay(md);
     const palBtn = (k, label, title) => '<button type="button" class="btn small pal' + (mode === k ? ' active' : '') + '" data-action="req-mode" data-mode="' + k + '" aria-pressed="' + (mode === k) + '" title="' + esc(title) + '">' + label + '</button>';
     let html = '<section class="toolbar req-palette"><span class="pal-label">入力する印:</span>' +
       palBtn('cycle', '順に切り替え', 'クリックするたびに ' + CYCLE.slice(1).map((k) => MARKS[k].label).join(' → ') + ' → 空欄') +
@@ -911,6 +954,7 @@
         : mode === 'clear' ? 'クリックしたマスの印を消します。' : 'クリックしたマスに <b class="mark-' + mode + '">' + MARKS[mode].label + '</b> ' + MARKS[mode].name + '（' + MARKS[mode].desc + '）を入れます。同じマスをもう一度押すと消えます。') +
       ' ' + MARK_KEYS.map((k) => '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name + '＝' + MARKS[k].desc).join('／') +
       '。<span class="mark-autoOff">代</span>（薄い字）は自動で入った代休です。灰色の日は、その人がもともと出勤しない日です。' +
+      (duty.size ? ' 当直表で割り当てた勤務を、マスの右上に小さく出しています（' + DUTY_LEGEND + '）。' : '') +
       (miss.size ? '<b class="wish-miss-note">赤い枠のマスは、当直表で希望どおりになっていない日です（' + miss.size + '件。当直表タブに一覧があります）。</b>' : '') + '</p>' +
       '<div class="table-wrap"><table class="requests"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + dayClass(d) + '" title="' + esc(d.national || d.custom || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + d.dowLabel + '</small></th>').join('') +
@@ -927,7 +971,7 @@
         const label = v === 'autoOff' ? '代' : v ? MARKS[v].label : '';
         const mi = miss.get(p.id + '|' + d.date);
         return '<td class="req ' + dayClass(d) + (nonWork ? ' nonwork' : '') + ' ' + v + (mi ? ' wish-miss' : '') + '"' + (mi ? ' title="' + esc('⚠ ' + mi) + '"' : '') + '><button type="button" data-action="toggle-req" data-staff="' + esc(p.id) + '" data-date="' + d.date + '" aria-label="' +
-          esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '') + (mi ? ' ' + mi : '')) + '">' + label + '</button></td>';
+          esc(p.name + ' ' + d.date + (v ? ' ' + (v === 'autoOff' ? '代休（自動）' : MARKS[v].name) : '') + (mi ? ' ' + mi : '') + (duty.get(p.id + '|' + d.date) || []).map((x) => ' ' + x.t).join('')) + '">' + label + '</button>' + dutyBadges(duty.get(p.id + '|' + d.date)) + '</td>';
       }).join('') + MARK_KEYS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
     }
     }
@@ -1659,7 +1703,7 @@
     return '<section class="toolbar req-palette"><span class="pal-label">入力する印:</span>' + palBtn('cycle', '順に切り替え') +
       MY_MARKS.map((k) => palBtn(k, '<b class="mark-' + k + '">' + MARKS[k].label + '</b> ' + MARKS[k].name)).join('') + palBtn('clear', '消す') + '</section>';
   }
-  function wishCalendar(days, getMark, editable, alerts) {
+  function wishCalendar(days, getMark, editable, alerts, getDuty) {
     const mode = ui.reqMode && (MY_MARKS.includes(ui.reqMode) || ui.reqMode === 'clear') ? ui.reqMode : 'cycle';
     let html = '';
     if (editable) {
@@ -1678,7 +1722,7 @@
       const al = alerts && alerts.get(d.date);
       html += '<button type="button" class="wc-day ' + cls + (al ? ' alert' : '') + '"' + (editable ? ' data-action="my-req" data-date="' + d.date + '"' : ' disabled') + (al ? ' title="' + esc('⚠ ' + al.join('／')) + '"' : '') +
         ' aria-label="' + esc(Number(d.date.slice(5, 7)) + '月' + Number(d.date.slice(8)) + '日 ' + (v ? (v === 'autoOff' || v === 'off' ? '代休' : MARKS[v].name) : '') + (al ? ' 注意: ' + al.join('／') : '')) + '">' +
-        '<span class="wc-num">' + Number(d.date.slice(8)) + '</span>' + (d.name ? '<span class="wc-hol">' + esc(d.name) + '</span>' : '') + '<span class="wc-mark mark-' + v + '">' + label + '</span></button>';
+        '<span class="wc-num">' + Number(d.date.slice(8)) + '</span>' + (d.name ? '<span class="wc-hol">' + esc(d.name) + '</span>' : '') + (getDuty ? '<span class="wc-duty">' + dutyBadges(getDuty(d.date)) + '</span>' : '') + '<span class="wc-mark mark-' + v + '">' + label + '</span></button>';
     }
     html += '</div></div><p class="wc-count">' + MY_MARKS.map((k) => MARKS[k].label + ' ' + cnt[k]).join('　') + '</p>';
     return html;
@@ -1738,16 +1782,18 @@
     const md = monthData();
     const id = session.staffId;
     const alerts = staffAlerts(id);
+    const duty = staffCanSee(ym()) ? dutyOverlay(md) : new Map(); // 職員に公開している月だけ、割り当てた勤務を重ねる
     return '<section class="card wide"><h2>' + esc(staffName(id)) + ' さんの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">月は画面上の ‹ › で切り替えます。入れた印はすぐに保存され、管理者が勤務表を作るときに使われます。<b>代休は「代」で、取りたい日を自分で選びます</b>（休日勤務などで発生した日数まで）。' + compOffBalanceText(session.staffId) + '</p>' +
       staffAlertBox(alerts) +
-      wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true, alerts) + '</section>' +
+      (duty.size ? '<p class="hint">当直表で割り当てた勤務を、日付の横に小さく出しています（' + DUTY_LEGEND + '）。</p>' : '') +
+      wishCalendar(calDays(ui.y, ui.m), (date) => markOf(md, id, date), true, alerts, (date) => duty.get(id + '|' + date)) + '</section>' +
       '<section class="card wide"><h2>みんなの希望（' + ui.y + '年' + ui.m + '月）</h2>' +
       '<p class="hint">勤務の調整・交渉のための一覧です。<b>あなたの行（色付き）は、上のカレンダーと同じように押して印を入れられます</b>（上の「入力する印」で選んだ印が入ります）。ほかの人の行は閲覧のみです。</p>' +
-      allWishesTable(calDays(ui.y, ui.m), state.staff.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name, d: p.dept || '' })), (sid, date) => markOf(md, sid, date), id, state.departments, true) + '</section>';
+      allWishesTable(calDays(ui.y, ui.m), state.staff.filter((p) => p.active).map((p) => ({ id: p.id, name: p.name, d: p.dept || '' })), (sid, date) => markOf(md, sid, date), id, state.departments, true, duty) + '</section>';
   }
   /** みんなの希望（閲覧のみ）。people: [{id, name}]、getMark(id, date) */
-  function allWishesTable(days, people, getMark, myId, depts, editable) {
+  function allWishesTable(days, people, getMark, myId, depts, editable, duty) {
     const avail = days.map(() => 0);
     let html = '<div class="table-wrap"><table class="wish-all"><thead><tr><th class="sticky">職員</th>' +
       days.map((d) => '<th class="' + (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + '" title="' + esc(d.name || '') + '">' + Number(d.date.slice(8)) + '<br><small>' + DOW[d.dow] + '</small></th>').join('') +
@@ -1763,8 +1809,8 @@
         const label = v === 'autoOff' || v === 'off' ? '代' : v ? MARKS[v].label : '';
         const cls = (d.hol || d.dow === 0 ? 'is-sun' : d.dow === 6 ? 'is-sat' : '') + ' ' + v;
         // 自分の行は、上のカレンダーと同じように押して印を入れられる（上の「入力する印」を使う）
-        if (editable && p.id === myId) return '<td class="' + cls + ' editable"><button type="button" class="wa-btn" data-action="my-req" data-date="' + d.date + '" aria-label="' + esc(Number(d.date.slice(5, 7)) + '月' + Number(d.date.slice(8)) + '日 ' + (v ? (label === '代' ? '代休' : MARKS[v].name) : '')) + '"><span class="mark-' + v + '">' + label + '</span></button></td>';
-        return '<td class="' + cls + '"><span class="mark-' + v + '">' + label + '</span></td>';
+        if (editable && p.id === myId) return '<td class="' + cls + ' editable"><button type="button" class="wa-btn" data-action="my-req" data-date="' + d.date + '" aria-label="' + esc(Number(d.date.slice(5, 7)) + '月' + Number(d.date.slice(8)) + '日 ' + (v ? (label === '代' ? '代休' : MARKS[v].name) : '')) + '"><span class="mark-' + v + '">' + label + '</span></button>' + (duty ? dutyBadges(duty.get(p.id + '|' + d.date)) : '') + '</td>';
+        return '<td class="' + cls + '"><span class="mark-' + v + '">' + label + '</span>' + (duty ? dutyBadges(duty.get(p.id + '|' + d.date)) : '') + '</td>';
       }).join('') + MY_MARKS.map((k) => '<td class="num">' + cnt[k] + '</td>').join('') + '</tr>';
     }
     }
@@ -1858,7 +1904,7 @@
       };
       html += '<section class="card wide"><h2>みんなの希望（' + y + '年' + m + '月）</h2>' +
         '<p class="hint">勤務の調整・交渉のための一覧です。ほかの人の分は、リンクを受け取った時点の内容です（新しいリンクを受け取ると更新されます・閲覧のみ）。<b>あなたの行（色付き）は、下の「入力する印」で選んだ印を押して入れられます</b>（「希望の入力」のカレンダーと同じ内容です）。</p>' + myPalette() +
-        allWishesTable(mo.days, people, getMark, me.id, pkg.depts, true) + '</section>';
+        allWishesTable(mo.days, people, getMark, me.id, pkg.depts, true, dutyOverlayFromRoster(mo.roster, people)) + '</section>';
       return html + memberFooter();
     }
     if (tab === 'roster') {
@@ -1870,7 +1916,8 @@
     html += '<section class="card wide"><h2>' + esc(me.name) + ' さんの希望（' + y + '年' + m + '月）</h2>' +
       (mo.compOffMode === 'wish' ? '<p class="hint"><b>代休は「代」で、取りたい日を自分で選びます</b>（休日勤務などで発生した日数まで）。' +
         ((mo.pending || {})[me.id] && mo.pending[me.id].length ? '<br><b class="bad-text">リンクを受け取った時点で、代休の日が未定の分: ' + mo.pending[me.id].length + '日</b>（' + mo.pending[me.id].map(esc).join('／') + '）' : '') + '</p>' : '') +
-      wishCalendar(mo.days, (date) => draftMark(dr, mo, date), true) + '</section>' +
+      (mo.roster ? '<p class="hint">配布された勤務表で割り当てられた勤務を、日付の横に小さく出しています（' + DUTY_LEGEND + '）。</p>' : '') +
+      wishCalendar(mo.days, (date) => draftMark(dr, mo, date), true, null, (() => { const ov = dutyOverlayFromRoster(mo.roster, pkg.people || pkg.staff); return (date) => ov.get(me.id + '|' + date); })()) + '</section>' +
       '<section class="card wide send-card"><h2>管理者に送る</h2>' +
       (dr.changed || !dr.code ? '<p class="hint">入力が終わったら「送るコードを作る」を押し、出てきたコードをコピーして、院内メールやチャットなどで管理者に送ってください。送ったあとに直したときは、もう一度作って送ってください（新しいものが使われます）。</p>' +
         '<button type="button" class="btn primary" data-action="member-reply">送るコードを作る</button>'
@@ -1966,7 +2013,9 @@
     let roster = null;
     if (ui.pkgRoster !== false && staffCanSee(key) && md.assignments && Object.keys(md.assignments).length) {
       const r = rosterRows();
-      roster = { head: r.head, rows: r.rows.map((x) => x.cells.map(String)) };
+      const sd = state.settings.shiftDefs, types = enabledTypes();
+      const isNight = (i) => i >= 3 && i < 3 + types.length && !!sd[types[i - 3].id] && sd[types[i - 3].id].end <= sd[types[i - 3].id].start;
+      roster = { head: r.head, rows: r.rows.map((x) => x.cells.map(String)), night: r.head.map((h, i) => isNight(i)) };
     }
     return {
       k: 'duty-roster-member', v: 1, at: Date.now(), msg: ui.pkgMsg || '',
